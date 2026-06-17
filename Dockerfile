@@ -13,8 +13,9 @@ WORKDIR /app
 # Copy dependency manifests first for layer caching
 COPY pyproject.toml uv.lock* ./
 
-# Install dependencies (include redis optional extra for the broker)
-RUN uv sync --all-groups --extra redis
+# Install dependencies only — skip building the project itself to avoid
+# uv_build needing src/ present at install time.
+RUN uv sync --frozen --no-install-project --extra redis
 
 # Copy the source
 COPY src ./src
