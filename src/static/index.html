@@ -657,7 +657,7 @@ $("btnSetSpeaker").onclick = setPractitionerLabel;
    ================================================================= */
 
 /* ----- shared state ----- */
-let micStream = null, micCtx = null, micNode = null, micWorkletLoaded = false;
+let micStream = null, micCtx = null, micNode = null;
 let audioWs = null, captureSeq = 0;
 let partialsCount = 0, finalsCount = 0;
 let formUpdateCount = 0;
@@ -695,6 +695,20 @@ async function startListening() {
   const sid = $("sessionId").value.trim();
   if (!sid) { toast("Set a session id first", "error"); return; }
 
+  // 0. secure-context guard. getUserMedia + AudioWorklet only exist on
+  // https:// or http://localhost. Opening the UI via a LAN IP over
+  // plain http makes navigator.mediaDevices `undefined`, which would
+  // otherwise fail with a confusing "cannot read getUserMedia of
+  // undefined". Surface the real reason.
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    toast(
+      "Mic unavailable: open this page via http://localhost:" + location.port +
+      "/ui/ or over HTTPS (current origin is not a secure context).",
+      "error", 6000,
+    );
+    return;
+  }
+
   // 1. mic permission
   try {
     micStream = await navigator.mediaDevices.getUserMedia({
@@ -712,10 +726,11 @@ async function startListening() {
   // 2. audio context + worklet
   try {
     micCtx = new AudioContext({ sampleRate: 16000 });
-    if (!micWorkletLoaded) {
-      await micCtx.audioWorklet.addModule("/ui/audio-worklet.js");
-      micWorkletLoaded = true;
-    }
+    // The worklet module must be registered on EACH AudioContext — the
+    // registration is scoped to the context's AudioWorkletGlobalScope,
+    // not the page. We create a fresh context on every start (and after
+    // clearing the session), so always re-add the module here.
+    await micCtx.audioWorklet.addModule("/ui/audio-worklet.js");
     const source = micCtx.createMediaStreamSource(micStream);
     micNode = new AudioWorkletNode(micCtx, "mic-capture");
     micNode.port.onmessage = (ev) => {
@@ -737,8 +752,16 @@ async function startListening() {
       }
     };
     source.connect(micNode);
-    // micNode is intentionally NOT connected to destination — we don't
-    // want to play the user's own voice back at them.
+    // An AudioWorkletNode with no output connection is not reliably
+    // pulled by the audio graph (Chrome may stop calling process()).
+    // Connect it to the destination through a MUTED gain node so the
+    // graph keeps pulling it, without playing the user's voice back.
+    const sink = micCtx.createGain();
+    sink.gain.value = 0;
+    micNode.connect(sink);
+    sink.connect(micCtx.destination);
+    // Some browsers start the context suspended until a user gesture.
+    if (micCtx.state === "suspended") await micCtx.resume();
   } catch (e) {
     toast("Audio init failed: " + e.message, "error");
     stopListening();
@@ -783,8 +806,22 @@ function stopListening() {
 }
 
 function toggleListening() {
-  if ($("btnMic").classList.contains("recording")) stopListening();
-  else startListening();
+  try {
+    if ($("btnMic").classList.contains("recording")) {
+      stopListening();
+    } else {
+      // startListening is async; surface any rejection as a toast so a
+      // failure never looks like "the button did nothing".
+      Promise.resolve(startListening()).catch((e) => {
+        console.error("startListening failed:", e);
+        toast("Start failed: " + (e && e.message ? e.message : e), "error");
+        stopListening();
+      });
+    }
+  } catch (e) {
+    console.error("toggleListening failed:", e);
+    toast("Mic toggle failed: " + (e && e.message ? e.message : e), "error");
+  }
 }
 
 /* ----- form auto-fill from form_update.* stream ----- */
