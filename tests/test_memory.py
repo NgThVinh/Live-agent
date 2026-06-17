@@ -1,0 +1,71 @@
+"""Tests for the multi-tier memory store."""
+
+from __future__ import annotations
+
+import pytest
+
+from src.memory import MemoryStore
+from src.schemas.transcript import TranscriptSegment
+
+
+def _seg(text: str, end_ms: int = 100, kind: str = "final") -> TranscriptSegment:
+    return TranscriptSegment(
+        session_id="s1",
+        speaker="patient",
+        kind=kind,  # type: ignore[arg-type]
+        text=text,
+        start_ms=end_ms - 100,
+        end_ms=end_ms,
+    )
+
+
+@pytest.mark.asyncio
+async def test_short_term_is_a_ring_buffer():
+    mem = MemoryStore(short_term_capacity=3, summarize_every_n_turns=2)
+    for i in range(5):
+        await mem.append_transcript(_seg(f"turn {i}"))
+    snap = await mem.snapshot("s1")
+    assert len(snap.short_term) == 3
+    # Ring buffer keeps the most recent N
+    assert [t.text for t in snap.short_term] == ["turn 2", "turn 3", "turn 4"]
+
+
+@pytest.mark.asyncio
+async def test_partials_are_ignored():
+    mem = MemoryStore()
+    await mem.append_transcript(_seg("ignored", kind="partial"))
+    snap = await mem.snapshot("s1")
+    assert snap.short_term == []
+
+
+@pytest.mark.asyncio
+async def test_should_summarize_fires_every_n_turns():
+    mem = MemoryStore(short_term_capacity=10, summarize_every_n_turns=3)
+    assert mem.should_summarize("s1") is False
+    for _ in range(3):
+        await mem.append_transcript(_seg("x"))
+    assert mem.should_summarize("s1") is True
+    # Simulate the worker firing the trigger and marking it consumed.
+    mem.mark_summarized("s1")
+    # Now should be False until 3 more turns come in.
+    assert mem.should_summarize("s1") is False
+    for _ in range(3):
+        await mem.append_transcript(_seg("x"))
+    assert mem.should_summarize("s1") is True
+
+
+@pytest.mark.asyncio
+async def test_long_term_search_uses_keyword_overlap():
+    mem = MemoryStore()
+    results = await mem.long_term_search("chest pain ECG troponin", top_k=2)
+    assert any("ECG" in f.body for f in results)
+
+
+@pytest.mark.asyncio
+async def test_clear_session_wipes_all_tiers():
+    mem = MemoryStore()
+    await mem.append_transcript(_seg("hello"))
+    await mem.clear_session("s1")
+    snap = await mem.snapshot("s1")
+    assert snap.short_term == []
+    assert snap.mid_term == []
