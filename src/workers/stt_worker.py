@@ -29,12 +29,21 @@ async def _audio_chunks_from(broker: MessageBroker, session_id: str) -> AsyncIte
     but the subscription is itself an async iterator. We hand back a
     thin adapter that pops items from an in-process queue and feeds them
     into the STT service.
+
+    **Race-condition note.** The audio subscription MUST be registered on
+    the broker *before* we yield the iterator — otherwise the caller
+    (typically `SttWorker.run`) can `await self._mark_ready()` and a
+    concurrent producer (ingress WebSocket, `test_push`) will publish
+    audio chunks before the pump has subscribed, silently dropping the
+    first chunks (and therefore the first transcript). To avoid this, we
+    open the subscription synchronously and start the pump task after it
+    is already registered.
     """
     queue: asyncio.Queue[AudioChunk] = asyncio.Queue()
     ended = asyncio.Event()
 
-    async def pump() -> None:
-        async with broker.subscribe(topic_audio(session_id)) as sub:
+    async with broker.subscribe(topic_audio(session_id)) as sub:
+        async def pump() -> None:
             while not ended.is_set():
                 try:
                     msg = await sub.get(timeout=0.5)
@@ -45,16 +54,16 @@ async def _audio_chunks_from(broker: MessageBroker, session_id: str) -> AsyncIte
                     msg = AudioChunk.model_validate(msg)
                 await queue.put(msg)
 
-    task = asyncio.create_task(pump(), name=f"stt-pump:{session_id}")
-    try:
-        yield _drain(queue)
-    finally:
-        ended.set()
-        task.cancel()
+        task = asyncio.create_task(pump(), name=f"stt-pump:{session_id}")
         try:
-            await task
-        except (asyncio.CancelledError, Exception):  # noqa: BLE001
-            pass
+            yield _drain(queue)
+        finally:
+            ended.set()
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
 
 
 async def _drain(q: asyncio.Queue[AudioChunk]) -> AsyncIterator[AudioChunk]:
