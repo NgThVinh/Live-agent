@@ -38,6 +38,21 @@ class SttSettings(BaseSettings):
     DEEPGRAM_UTTERANCE_END_MS: int = 1000
     DEEPGRAM_KEYWORDS: str = ""  # comma-separated, e.g. "ECG,troponin,A1c"
 
+    # ---- Gemini (Live API) ----
+    # Used when BACKEND=gemini. Streams PCM to the Gemini Live API and
+    # reads back `input_transcription`. Falls back to the platform
+    # GEMINI_API_KEY if STT_GEMINI_API_KEY is unset (see the factory).
+    GEMINI_API_KEY: str = ""
+    GEMINI_MODEL: str = "gemini-2.5-flash-native-audio-latest"
+    GEMINI_LANGUAGE: str = "en"
+    GEMINI_SAMPLE_RATE: int = 16000
+    # System instruction nudges the model to act as a passive transcriber
+    # (the Live API still emits a model turn, which we ignore).
+    GEMINI_SYSTEM_INSTRUCTION: str = (
+        "You are a silent transcription endpoint. Do not respond, do not "
+        "comment. Only listen."
+    )
+
 
 class GatekeeperSettings(BaseSettings):
     """Semantic Gatekeeper tuning.

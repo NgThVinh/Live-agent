@@ -30,8 +30,24 @@ def build_stt_service() -> SttService:
             utterance_end_ms=settings.stt.DEEPGRAM_UTTERANCE_END_MS,
             keywords=keywords,
         )
+    if backend == "gemini":
+        # Imported lazily so the `google-genai` dependency is only
+        # required when Gemini STT is actually selected.
+        from src.transcription.gemini_stt import GeminiSttService
+
+        # Prefer the STT-specific key; fall back to the platform key so
+        # a single GEMINI_API_KEY drives both the LLM and the STT.
+        api_key = settings.stt.GEMINI_API_KEY or settings.gemini.API_KEY
+        return GeminiSttService(
+            api_key=api_key,
+            model=settings.stt.GEMINI_MODEL,
+            language=settings.stt.GEMINI_LANGUAGE,
+            sample_rate=settings.stt.GEMINI_SAMPLE_RATE,
+            system_instruction=settings.stt.GEMINI_SYSTEM_INSTRUCTION,
+        )
     raise ValueError(
-        f"Unknown STT_BACKEND={backend!r}. Expected 'mock', 'noop', or 'deepgram'."
+        f"Unknown STT_BACKEND={backend!r}. Expected 'mock', 'noop', "
+        "'deepgram', or 'gemini'."
     )
 
 
