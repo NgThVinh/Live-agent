@@ -93,9 +93,22 @@ async def insight_egress(websocket: WebSocket, session_id: str) -> None:
                 )
                 await websocket.send_json({"stream": label, "payload": payload})
                 logger.debug("Egress sent stream={} type={}", label, type(msg).__name__)
+            except WebSocketDisconnect:
+                # Client went away mid-send. Stop the sender — the watcher
+                # will see the same disconnect and tear the egress down.
+                logger.info("Egress sender saw disconnect, stopping session={}", session_id)
+                return
             except Exception:
-                logger.exception("Egress send failed")
-                break
+                # DO NOT break the sender on a single bad message — that
+                # would silently drop every subsequent transcript /
+                # insight / form_update for the rest of the session,
+                # making it look like "transcripts stopped" after the
+                # first error. Log loudly and keep pumping.
+                logger.exception(
+                    "Egress send failed for stream={} type={} — dropping this message, continuing",
+                    label, type(msg).__name__,
+                )
+                await asyncio.sleep(0)  # yield so we don't busy-loop on a poison message
 
     sender_task = asyncio.create_task(sender(), name=f"egress-send:{session_id}")
 
@@ -110,11 +123,32 @@ async def insight_egress(websocket: WebSocket, session_id: str) -> None:
             # client doesn't block shutdown.
             while True:
                 try:
-                    await asyncio.wait_for(websocket.receive(), timeout=60.0)
+                    msg = await asyncio.wait_for(websocket.receive(), timeout=60.0)
+                    # Client sent us something — almost certainly a
+                    # websocket.disconnect frame, since the dashboard
+                    # never sends text. The disconnect is signalled by
+                    # `_raise_on_disconnect` only in receive_text/json;
+                    # raw `receive()` returns the frame and we treat
+                    # any client→server message as a disconnect hint.
+                    if msg.get("type") == "websocket.disconnect":
+                        logger.info(
+                            "Egress watcher saw disconnect session={} code={}",
+                            session_id, msg.get("code"),
+                        )
+                        return
                 except asyncio.TimeoutError:
                     continue
         except WebSocketDisconnect:
             logger.info("Egress watcher saw disconnect session={}", session_id)
+        except RuntimeError as e:
+            # Starlette raises RuntimeError("Cannot call 'receive' once a
+            # disconnect message has been received.") if a concurrent
+            # sender races ahead of us and consumes the disconnect frame
+            # first. Treat as a normal disconnect.
+            if "disconnect" in str(e).lower():
+                logger.info("Egress watcher saw late disconnect session={}", session_id)
+            else:
+                logger.exception("Egress watcher crashed session={}", session_id)
         except Exception:
             logger.exception("Egress watcher crashed session={}", session_id)
 
