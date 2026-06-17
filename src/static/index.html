@@ -38,7 +38,7 @@
   .topbar .pill b { color: var(--text); font-weight: 600; }
   .topbar .right { margin-left: auto; display: flex; gap: 8px; align-items: center; }
 
-  .main { display: grid; grid-template-columns: 320px 1fr 360px; gap: 1px; background: var(--border); overflow: hidden; }
+  .main { display: grid; grid-template-columns: 320px 1fr 320px 320px; gap: 1px; background: var(--border); overflow: hidden; }
   aside, section { background: var(--panel); overflow: auto; }
   section.feed { display: flex; flex-direction: column; }
   .panel-header { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--panel); z-index: 1; }
@@ -121,6 +121,54 @@
   .toast { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,0.4); z-index: 10; max-width: 80%; }
   .toast.error { border-color: var(--bad); color: #ffb4b4; }
   .toast.ok    { border-color: var(--good); color: #b7f5cd; }
+
+  /* ====== live mic + form panel ====== */
+  .live-mic { display: flex; flex-direction: column; gap: 10px; }
+  .live-mic .row { align-items: center; }
+  .live-mic .vu {
+    display: flex; gap: 3px; height: 18px; align-items: flex-end;
+    background: var(--panel-2); border: 1px solid var(--border);
+    border-radius: 4px; padding: 2px 4px; flex: 1; min-width: 80px;
+  }
+  .live-mic .vu span {
+    flex: 1; background: var(--muted); height: 4px; border-radius: 1px;
+    transition: background 60ms ease;
+  }
+  .live-mic .vu.loud span { background: var(--good); }
+  .live-mic .vu.loud span:nth-child(n+8) { background: var(--warn); }
+  .live-mic .vu.loud span:nth-child(n+10) { background: var(--bad); }
+  .live-mic .status { font-size: 11px; color: var(--muted); }
+  .live-mic .status b { color: var(--text); }
+  .live-mic button.recording {
+    background: var(--bad); color: white; animation: pulse 1.4s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(255,92,92,0.5); }
+    50%      { box-shadow: 0 0 0 8px rgba(255,92,92,0); }
+  }
+
+  .form-panel { padding: 12px 14px; }
+  .form-panel h4 { margin: 14px 0 6px; font-size: 11px; text-transform: uppercase; color: var(--muted); letter-spacing: 0.5px; }
+  .form-panel h4:first-of-type { margin-top: 0; }
+  .form-panel textarea, .form-panel input[type=text] {
+    width: 100%; padding: 8px 10px; background: var(--panel-2);
+    border: 1px solid var(--border); border-radius: 6px;
+    color: var(--text); font: inherit; outline: none; resize: vertical;
+  }
+  .form-panel textarea { min-height: 44px; }
+  .form-panel textarea.flash, .form-panel input[type=text].flash {
+    border-color: var(--accent); box-shadow: 0 0 0 2px rgba(78,161,255,0.18);
+  }
+  .form-panel .chips { display: flex; flex-wrap: wrap; gap: 4px; min-height: 28px; }
+  .form-panel .chip {
+    background: #10243a; color: #b9dcff; border: 1px solid #1a3a5a;
+    padding: 2px 8px; border-radius: 12px; font-size: 11px;
+  }
+  .form-panel .meta {
+    font-size: 10px; color: var(--muted); margin-top: 4px;
+    display: flex; justify-content: space-between;
+  }
+  .form-panel .meta b { color: var(--text); }
 </style>
 </head>
 <body>
@@ -147,6 +195,17 @@
 
         <label>Session ID</label>
         <input type="text" id="sessionId" value="demo-ui" />
+
+        <div class="memory-section">
+          <h4>Live Mode · Speak to Agent</h4>
+          <div class="live-mic">
+            <div class="row">
+              <button id="btnMic" title="Start capturing audio from your microphone and stream it to the scribe">🎙 Start Listening</button>
+              <div class="vu" id="vuMeter"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+            </div>
+            <div class="status" id="micStatus">mic: <b>idle</b> · STT: <b>disconnected</b> · partials: 0 · finals: 0</div>
+          </div>
+        </div>
 
         <div class="row" style="margin-top: 10px;">
           <div>
@@ -244,7 +303,39 @@
       </div>
     </section>
 
-    <!-- =================== RIGHT: MEMORY =================== -->
+    <!-- =================== RIGHT: FORM (live auto-fill) =================== -->
+    <aside>
+      <div class="panel-header">
+        <h3>Outpatient Examination Form</h3>
+        <button class="secondary" id="btnFormClear" title="Clear all auto-filled fields">⨯ Clear</button>
+      </div>
+      <div class="panel-body form-panel" id="formPanel">
+        <div class="empty" id="formEmpty">Start Listening in the left panel to auto-fill the form as the conversation progresses.</div>
+        <div id="formBody" style="display:none;">
+          <h4>Chief complaint</h4>
+          <textarea id="f_chief_complaint" placeholder="(auto-filled)"></textarea>
+          <h4>Symptoms</h4>
+          <div class="chips" id="f_symptoms_chips"></div>
+          <input type="text" id="f_symptoms" placeholder="comma-separated, editable" />
+          <h4>Medical history</h4>
+          <textarea id="f_medical_history" placeholder="(auto-filled)"></textarea>
+          <h4>Clinical findings</h4>
+          <textarea id="f_clinical_findings" placeholder="(auto-filled)"></textarea>
+          <h4>Diagnosis</h4>
+          <textarea id="f_diagnosis" placeholder="(auto-filled)"></textarea>
+          <h4>Lab / test orders</h4>
+          <textarea id="f_lab_orders" placeholder="(auto-filled)"></textarea>
+          <h4>Prescriptions</h4>
+          <textarea id="f_prescriptions" placeholder="(auto-filled)"></textarea>
+          <div class="meta">
+            <span>last update: <b id="formLastUpdate">—</b></span>
+            <span>updates: <b id="formUpdateCount">0</b></span>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- =================== RIGHT-MOST: MEMORY =================== -->
     <aside>
       <div class="panel-header">
         <h3>Memory inspector</h3>
@@ -560,6 +651,252 @@ $("btnDisconnect").onclick = disconnectEgress;
 $("btnClear").onclick = clearMemory;
 $("btnClearFeed").onclick = () => { $("feed").innerHTML = '<div class="empty">cleared</div>'; };
 $("btnSetSpeaker").onclick = setPractitionerLabel;
+
+/* =================================================================
+   Live mic + form auto-fill
+   ================================================================= */
+
+/* ----- shared state ----- */
+let micStream = null, micCtx = null, micNode = null, micWorkletLoaded = false;
+let audioWs = null, captureSeq = 0;
+let partialsCount = 0, finalsCount = 0;
+let formUpdateCount = 0;
+const FORM_FIELDS = [
+  "chief_complaint", "symptoms", "medical_history",
+  "clinical_findings", "diagnosis", "lab_orders", "prescriptions",
+];
+
+function setMicStatus(mic, stt, partials, finals) {
+  $("micStatus").innerHTML = `mic: <b>${mic}</b> · STT: <b>${stt}</b> · partials: <b>${partials}</b> · finals: <b>${finals}</b>`;
+}
+
+function setVuLoud(loud) {
+  $("vuMeter").classList.toggle("loud", !!loud);
+}
+
+function resetFormCounters() {
+  partialsCount = 0; finalsCount = 0;
+  setMicStatus("idle", "disconnected", partialsCount, finalsCount);
+}
+
+function b64FromInt16(int16) {
+  // Convert an Int16Array to base64 in chunks (avoid String.fromCharCode
+  // arg-count limits on huge arrays).
+  const u8 = new Uint8Array(int16.buffer, int16.byteOffset, int16.byteLength);
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < u8.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, u8.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+async function startListening() {
+  const sid = $("sessionId").value.trim();
+  if (!sid) { toast("Set a session id first", "error"); return; }
+
+  // 1. mic permission
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        channelCount: 1,
+      },
+    });
+  } catch (e) {
+    toast("Mic permission denied: " + e.message, "error");
+    return;
+  }
+
+  // 2. audio context + worklet
+  try {
+    micCtx = new AudioContext({ sampleRate: 16000 });
+    if (!micWorkletLoaded) {
+      await micCtx.audioWorklet.addModule("/ui/audio-worklet.js");
+      micWorkletLoaded = true;
+    }
+    const source = micCtx.createMediaStreamSource(micStream);
+    micNode = new AudioWorkletNode(micCtx, "mic-capture");
+    micNode.port.onmessage = (ev) => {
+      const msg = ev.data || {};
+      if (msg.type === "audio") {
+        setVuLoud((msg.rms || 0) > 0.01);
+        if (audioWs && audioWs.readyState === 1) {
+          const int16 = new Int16Array(msg.pcm);
+          const chunk = {
+            session_id: sid,
+            speaker: "MIC",
+            seq: captureSeq++,
+            audio_b64: b64FromInt16(int16),
+            sample_rate: 16000,
+            is_final: false,
+          };
+          audioWs.send(JSON.stringify(chunk));
+        }
+      }
+    };
+    source.connect(micNode);
+    // micNode is intentionally NOT connected to destination — we don't
+    // want to play the user's own voice back at them.
+  } catch (e) {
+    toast("Audio init failed: " + e.message, "error");
+    stopListening();
+    return;
+  }
+
+  // 3. ingress WebSocket
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  audioWs = new WebSocket(`${proto}://${location.host}/api/v1/sessions/${encodeURIComponent(sid)}/audio`);
+  audioWs.binaryType = "arraybuffer";
+  audioWs.onopen = () => {
+    setMicStatus("capturing", "connected", partialsCount, finalsCount);
+    $("btnMic").textContent = "⏹ Stop Listening";
+    $("btnMic").classList.add("recording");
+    toast("Live mic on — speak to the agent", "ok");
+    // Open / re-attach egress so we also receive form_update events.
+    if (!egress || egress.readyState > 1) connectEgress();
+  };
+  audioWs.onclose = () => {
+    if ($("btnMic").classList.contains("recording")) {
+      // We didn't ask for this; treat as error.
+      toast("Audio WebSocket closed unexpectedly", "error");
+      stopListening();
+    }
+  };
+  audioWs.onerror = () => toast("Audio WebSocket error", "error");
+}
+
+function stopListening() {
+  if (audioWs) { try { audioWs.close(); } catch {} audioWs = null; }
+  if (micNode) { try { micNode.disconnect(); } catch {} micNode = null; }
+  if (micCtx) { try { micCtx.close(); } catch {} micCtx = null; }
+  if (micStream) {
+    micStream.getTracks().forEach((t) => t.stop());
+    micStream = null;
+  }
+  setVuLoud(false);
+  $("btnMic").textContent = "🎙 Start Listening";
+  $("btnMic").classList.remove("recording");
+  setMicStatus("idle", "disconnected", partialsCount, finalsCount);
+  captureSeq = 0;
+}
+
+function toggleListening() {
+  if ($("btnMic").classList.contains("recording")) stopListening();
+  else startListening();
+}
+
+/* ----- form auto-fill from form_update.* stream ----- */
+function mergeFormValue(current, incoming) {
+  // Strings replace, lists extend (dedup), scalars replace.
+  if (Array.isArray(incoming)) {
+    const base = Array.isArray(current) ? current : (current ? [String(current)] : []);
+    const out = [...base];
+    for (const v of incoming) {
+      const s = String(v);
+      if (!out.includes(s)) out.push(s);
+    }
+    return out;
+  }
+  if (incoming === null || incoming === undefined) return current;
+  return String(incoming);
+}
+
+function applyFormUpdate(payload) {
+  const fields = payload.fields || {};
+  const sid = payload.session_id;
+  if (sid && $("sessionId").value.trim() !== sid) {
+    // Different session — ignore (egress subscription is per-session).
+    return;
+  }
+  // Reveal the form body on first update.
+  $("formEmpty").style.display = "none";
+  $("formBody").style.display = "block";
+
+  for (const key of Object.keys(fields)) {
+    const val = fields[key];
+    const textarea = $(`f_${key}`);
+    const textInput = $(`f_${key}`);
+    const chips = $(`f_${key}_chips`);
+
+    if (textarea && textarea.tagName === "TEXTAREA") {
+      const merged = mergeFormValue(textarea.value, val);
+      const display = Array.isArray(merged) ? merged.join("\n") : String(merged);
+      if (display && display !== textarea.value) {
+        textarea.value = display;
+        textarea.classList.add("flash");
+        setTimeout(() => textarea.classList.remove("flash"), 1200);
+      }
+    } else if (textInput && textInput.tagName === "INPUT") {
+      const merged = mergeFormValue(textInput.value, val);
+      const display = Array.isArray(merged) ? merged.join(", ") : String(merged);
+      if (display && display !== textInput.value) {
+        textInput.value = display;
+        textInput.classList.add("flash");
+        setTimeout(() => textInput.classList.remove("flash"), 1200);
+      }
+      if (chips) {
+        chips.innerHTML = "";
+        const arr = Array.isArray(merged) ? merged : (merged ? [String(merged)] : []);
+        arr.forEach((v) => {
+          const c = document.createElement("span");
+          c.className = "chip";
+          c.textContent = v;
+          chips.appendChild(c);
+        });
+      }
+    }
+  }
+
+  formUpdateCount++;
+  $("formUpdateCount").textContent = formUpdateCount;
+  const ts = new Date(payload.produced_at || Date.now());
+  $("formLastUpdate").textContent = ts.toLocaleTimeString();
+}
+
+function clearForm() {
+  for (const key of FORM_FIELDS) {
+    const ta = $(`f_${key}`);
+    const inp = $(`f_${key}`);
+    const chips = $(`f_${key}_chips`);
+    if (ta && ta.tagName === "TEXTAREA") ta.value = "";
+    if (inp && inp.tagName === "INPUT") inp.value = "";
+    if (chips) chips.innerHTML = "";
+  }
+  formUpdateCount = 0;
+  $("formUpdateCount").textContent = "0";
+  $("formLastUpdate").textContent = "—";
+  $("formEmpty").style.display = "block";
+  $("formBody").style.display = "none";
+}
+
+/* ----- extend existing message handler ----- */
+const _origHandle = handleStreamMessage;
+handleStreamMessage = function (msg) {
+  if (msg.stream === "form_update") {
+    applyFormUpdate(msg.payload);
+    return;
+  }
+  if (msg.stream === "transcript") {
+    const t = msg.payload || {};
+    if (t.kind === "partial") partialsCount++;
+    else if (t.kind === "final") finalsCount++;
+    setMicStatus(
+      $("btnMic").classList.contains("recording") ? "capturing" : "idle",
+      egress && egress.readyState === 1 ? "connected" : "disconnected",
+      partialsCount, finalsCount,
+    );
+  }
+  _origHandle(msg);
+};
+
+/* ----- wire up live-mic controls ----- */
+$("btnMic").onclick = toggleListening;
+$("btnFormClear").onclick = () => {
+  clearForm();
+  toast("Form cleared", "ok");
+};
 
 /* initial + auto-refresh */
 refreshStatus();

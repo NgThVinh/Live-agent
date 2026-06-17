@@ -14,9 +14,42 @@ def build_stt_service() -> SttService:
         return MockSttService(chunk_duration_ms=settings.stt.CHUNK_DURATION_MS)
     if backend == "noop":
         return NoopSttService()
+    if backend == "deepgram":
+        # Imported lazily so the `websockets` dependency is only required
+        # when Deepgram is actually selected.
+        from src.transcription.deepgram_stt import DeepgramSttService
+
+        keywords = _parse_keywords(settings.stt.DEEPGRAM_KEYWORDS)
+        return DeepgramSttService(
+            api_key=settings.stt.DEEPGRAM_API_KEY,
+            model=settings.stt.DEEPGRAM_MODEL,
+            language=settings.stt.DEEPGRAM_LANGUAGE,
+            sample_rate=settings.stt.DEEPGRAM_SAMPLE_RATE,
+            encoding=settings.stt.DEEPGRAM_ENCODING,
+            interim=settings.stt.DEEPGRAM_INTERIM,
+            utterance_end_ms=settings.stt.DEEPGRAM_UTTERANCE_END_MS,
+            keywords=keywords,
+        )
     raise ValueError(
-        f"Unknown STT_BACKEND={backend!r}. Expected 'mock' or 'noop'."
+        f"Unknown STT_BACKEND={backend!r}. Expected 'mock', 'noop', or 'deepgram'."
     )
 
 
-__all__ = ["SttService", "MockSttService", "NoopSttService", "build_stt_service"]
+def _parse_keywords(raw: str) -> list[tuple[str, int]]:
+    """Parse `"ECG,troponin,A1c"` → `[("ECG", 2), ("troponin", 2), ("A1c", 2)]`."""
+    if not raw:
+        return []
+    out: list[tuple[str, int]] = []
+    for piece in raw.split(","):
+        piece = piece.strip()
+        if piece:
+            out.append((piece, 2))
+    return out
+
+
+__all__ = [
+    "SttService",
+    "MockSttService",
+    "NoopSttService",
+    "build_stt_service",
+]

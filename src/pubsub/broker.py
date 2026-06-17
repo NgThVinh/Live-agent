@@ -1,14 +1,17 @@
 """Pub/Sub broker abstraction.
 
-The whole pipeline (ingress → STT → context → copilot → egress) is wired
-through a topic-based broker. The `MessageBroker` protocol lets us swap
-an in-process `MemoryBroker` (default for the POC) for a real
+The whole pipeline (ingress → STT → gatekeeper → extractor → egress) is
+wired through a topic-based broker. The `MessageBroker` protocol lets
+us swap an in-process `MemoryBroker` (default for the POC) for a real
 `RedisBroker` when we scale out workers.
 
 Topic convention:
-    audio_stream.<session_id>      raw audio chunks
-    transcript.<session_id>        STT output (partial + final)
-    insight.<session_id>           Gemini copilot output
+    audio_stream.<session_id>            raw audio chunks
+    transcript.<session_id>              STT output (partial + final)
+    trigger_llm_extraction.<session_id>  Gatekeeper releases
+    insight.<session_id>                 Gemini copilot output
+    form_update.<session_id>             incremental extraction payload
+    context.summarize.<session_id>       summarizer control
 """
 
 from __future__ import annotations
@@ -29,8 +32,16 @@ def topic_transcript(session_id: str) -> str:
     return f"transcript.{session_id}"
 
 
+def topic_trigger_llm(session_id: str) -> str:
+    return f"trigger_llm_extraction.{session_id}"
+
+
 def topic_insight(session_id: str) -> str:
     return f"insight.{session_id}"
+
+
+def topic_form_update(session_id: str) -> str:
+    return f"form_update.{session_id}"
 
 
 def topic_wildcard(prefix: str) -> str:

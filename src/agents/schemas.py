@@ -7,7 +7,8 @@ fill in `produced_at`, etc). We adapt one to the other in `copilot.py`.
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from typing import Any
+from pydantic import BaseModel, ConfigDict, Field
 
 from src.schemas.insights import InsightType, InsightUrgency
 
@@ -31,3 +32,36 @@ class SummaryAgentOutput(BaseModel):
     key_facts: list[str] = Field(
         default_factory=list, description="Atomic facts to retain verbatim (e.g. 'A1c 7.8 six months ago')"
     )
+
+
+class ExtractionAgentOutput(BaseModel):
+    """Incremental extraction from a short transcript snippet.
+
+    Each field corresponds to a column in the Outpatient Examination Form.
+    The model is instructed to emit only the keys it can confidently fill
+    from the snippet; an empty payload means "no clinical signal here".
+
+    Values are intentionally permissive (str OR list[str]) because the
+    model may return either depending on the snippet shape:
+      * `"duration": "3 days"`           — scalar
+      * `"symptoms": ["chest pain"]`     — list
+      * `"diagnosis": "angina"`          — scalar
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    chief_complaint: str | list[str] | None = None
+    medical_history: str | list[str] | None = None
+    symptoms: str | list[str] | None = None
+    clinical_findings: str | list[str] | None = None
+    diagnosis: str | list[str] | None = None
+    lab_orders: str | list[str] | None = None
+    prescriptions: str | list[str] | None = None
+
+    def non_empty(self) -> dict[str, Any]:
+        """Return only the keys that are actually populated."""
+        return {
+            k: v
+            for k, v in self.model_dump().items()
+            if v not in (None, "", [])
+        }

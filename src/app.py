@@ -39,7 +39,11 @@ async def lifespan(app: FastAPI):
     stt = build_stt_service()
     role_mapper = build_role_mapper()
     manager = WorkerManager(
-        broker=broker, memory=memory, stt=stt, role_mapper=role_mapper
+        broker=broker,
+        memory=memory,
+        stt=stt,
+        role_mapper=role_mapper,
+        gatekeeper_settings=settings.gatekeeper,
     )
 
     await manager.start()

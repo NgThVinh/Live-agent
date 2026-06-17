@@ -1,7 +1,8 @@
 """Worker manager — owns the lifecycle of all workers for one process.
 
 One `WorkerManager` is created in the FastAPI lifespan. It:
-  * starts the global workers (context, summarizer, copilot) once
+  * starts the global workers (context, summarizer, copilot, gatekeeper,
+    extractor) once
   * creates a per-session `SttWorker` on first audio chunk for that session
   * tears everything down on shutdown
 """
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 
+from src.config.scribe import GatekeeperSettings
 from src.diarization import RoleMapper
 from src.logger import logger
 from src.memory import MemoryStore
@@ -18,6 +20,8 @@ from src.transcription import SttService
 from src.workers.base import Worker
 from src.workers.context_worker import ContextWorker
 from src.workers.copilot_worker import CopilotWorker
+from src.workers.extraction_worker import ExtractionWorker
+from src.workers.gatekeeper_worker import GatekeeperWorker
 from src.workers.stt_worker import SttWorker
 from src.workers.summarization_worker import SummarizationWorker
 
@@ -31,11 +35,13 @@ class WorkerManager:
         memory: MemoryStore,
         stt: SttService,
         role_mapper: RoleMapper,
+        gatekeeper_settings: GatekeeperSettings,
     ) -> None:
         self.broker = broker
         self.memory = memory
         self.stt = stt
         self.role_mapper = role_mapper
+        self.gatekeeper_settings = gatekeeper_settings
         self._global_workers: list[Worker] = []
         self._stt_workers: dict[str, SttWorker] = {}
         self._started = False
@@ -44,11 +50,15 @@ class WorkerManager:
         if self._started:
             return
         await self.broker.start()
-        # Spin up the three process-wide workers.
+        # Spin up the process-wide workers. The gatekeeper sits between
+        # STT and the extractor; the existing context/copilot/summarizer
+        # continue to subscribe to transcript.* unchanged.
         for w in (
             ContextWorker(self.broker, self.memory),
             SummarizationWorker(self.broker, self.memory),
             CopilotWorker(self.broker, self.memory),
+            GatekeeperWorker(self.broker, self.gatekeeper_settings),
+            ExtractionWorker(self.broker),
         ):
             w.start()
             self._global_workers.append(w)

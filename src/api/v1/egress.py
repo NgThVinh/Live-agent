@@ -4,10 +4,12 @@ The dashboard connects to `/api/v1/sessions/{session_id}/insights` and
 receives:
   * `TranscriptSegment` messages (live captions — both partial and final)
   * `CopilotInsight` messages (UI cards to render)
+  * `FormUpdate` messages (incremental Outpatient Examination Form patches
+    emitted by the ExtractionWorker)
 
-We fan-in by subscribing to both `transcript.<session_id>` and
-`insight.<session_id>` on the same socket. The two streams are merged
-by the broker (in-order delivery per topic, no cross-topic ordering
+We fan-in by subscribing to `transcript.*`, `insight.*` and
+`form_update.*` on the same socket. The streams are merged by the
+broker (in-order delivery per topic, no cross-topic ordering
 guarantees — that's the dashboard's problem to handle).
 """
 
@@ -19,11 +21,25 @@ import contextlib
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from src.logger import logger
-from src.pubsub import topic_insight, topic_transcript
+from src.pubsub import topic_form_update, topic_insight, topic_transcript
+from src.schemas.form_update import FormUpdate
 from src.schemas.insights import CopilotInsight
 from src.schemas.transcript import TranscriptSegment
 
 router = APIRouter(tags=["egress"])
+
+
+def _coerce(msg: object) -> object:
+    """RedisBroker rehydration — rehydrate based on field shape."""
+    if not isinstance(msg, dict):
+        return msg
+    if "type" in msg and "title" in msg and "body" in msg:
+        return CopilotInsight.model_validate(msg)
+    if "speaker" in msg and "text" in msg and "kind" in msg:
+        return TranscriptSegment.model_validate(msg)
+    if "fields" in msg and "session_id" in msg:
+        return FormUpdate.model_validate(msg)
+    return msg
 
 
 async def _drain(subscription, sink: asyncio.Queue, label: str) -> None:
@@ -31,12 +47,7 @@ async def _drain(subscription, sink: asyncio.Queue, label: str) -> None:
         async with subscription as sub:
             while True:
                 msg = await sub.get()
-                if isinstance(msg, dict):
-                    # RedisBroker rehydration — rehydrate based on field shape.
-                    if "type" in msg and "title" in msg and "body" in msg:
-                        msg = CopilotInsight.model_validate(msg)
-                    elif "speaker" in msg and "text" in msg and "kind" in msg:
-                        msg = TranscriptSegment.model_validate(msg)
+                msg = _coerce(msg)
                 await sink.put((label, msg))
     except asyncio.CancelledError:
         raise
@@ -55,15 +66,19 @@ async def insight_egress(websocket: WebSocket, session_id: str) -> None:
     queue: asyncio.Queue[tuple[str, object]] = asyncio.Queue()
     transcript_sub = broker.subscribe(topic_transcript(session_id))
     insight_sub = broker.subscribe(topic_insight(session_id))
+    form_sub = broker.subscribe(topic_form_update(session_id))
 
     t_task = asyncio.create_task(_drain(transcript_sub, queue, "transcript"))
     i_task = asyncio.create_task(_drain(insight_sub, queue, "insight"))
+    f_task = asyncio.create_task(_drain(form_sub, queue, "form_update"))
 
-    # Block until both drain tasks have actually registered their
-    # subscriptions on the broker. Otherwise the first published
-    # transcript/insight can land before the subs exist and be lost.
+    # Block until every drain task has actually registered its
+    # subscription on the broker. Otherwise the first published
+    # transcript/insight/form_update can land before the subs exist and
+    # be lost.
     await transcript_sub.ready.wait()
     await insight_sub.ready.wait()
+    await form_sub.ready.wait()
 
     async def sender() -> None:
         while True:
@@ -113,9 +128,9 @@ async def insight_egress(websocket: WebSocket, session_id: str) -> None:
     )
     logger.info("Egress tearing down session={} done={}", session_id, [t.get_name() for t in done])
 
-    for t in (t_task, i_task, sender_task, watcher_task):
+    for t in (t_task, i_task, f_task, sender_task, watcher_task):
         t.cancel()
-    for t in (t_task, i_task, sender_task, watcher_task):
+    for t in (t_task, i_task, f_task, sender_task, watcher_task):
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await t
     with contextlib.suppress(Exception):

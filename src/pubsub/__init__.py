@@ -7,8 +7,10 @@ from src.pubsub.broker import (
     MessageBroker,
     Subscription,
     topic_audio,
+    topic_form_update,
     topic_insight,
     topic_transcript,
+    topic_trigger_llm,
     topic_wildcard,
 )
 from src.pubsub.memory_broker import MemoryBroker
@@ -36,6 +38,8 @@ __all__ = [
     "build_broker",
     "topic_audio",
     "topic_transcript",
+    "topic_trigger_llm",
     "topic_insight",
+    "topic_form_update",
     "topic_wildcard",
 ]

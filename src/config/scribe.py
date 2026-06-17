@@ -1,4 +1,4 @@
-"""Scribe-domain configuration: memory tier sizes + STT mock cadence."""
+"""Scribe-domain configuration: memory tier sizes, STT backends, gatekeeper."""
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -11,7 +11,52 @@ class MemorySettings(BaseSettings):
 
 
 class SttSettings(BaseSettings):
+    """STT backend selection + Deepgram tuning knobs.
+
+    `BACKEND` selects the implementation:
+      * `mock`      — canned clinical dialogue (default; tests + demo UI)
+      * `noop`      — drops audio (load tests only)
+      * `deepgram`  — real streaming STT against Deepgram Nova-3
+
+    All `DEEPGRAM_*` fields are read by `DeepgramSttService`. The `KEYWORDS`
+    field is comma-separated (`ECG,troponin,A1c,metformin,hypertension`) and
+    passed to Deepgram as a `keyword:boost` query param (`keywords=ECG:2,…`).
+    """
+
     model_config = SettingsConfigDict(env_prefix="STT_")
 
-    BACKEND: str = "mock"  # `mock` or `noop`
+    BACKEND: str = "mock"
     CHUNK_DURATION_MS: int = 600
+
+    # ---- Deepgram ----
+    DEEPGRAM_API_KEY: str = ""
+    DEEPGRAM_MODEL: str = "nova-3"
+    DEEPGRAM_LANGUAGE: str = "en"
+    DEEPGRAM_SAMPLE_RATE: int = 16000
+    DEEPGRAM_ENCODING: str = "linear16"
+    DEEPGRAM_INTERIM: bool = True
+    DEEPGRAM_UTTERANCE_END_MS: int = 1000
+    DEEPGRAM_KEYWORDS: str = ""  # comma-separated, e.g. "ECG,troponin,A1c"
+
+
+class GatekeeperSettings(BaseSettings):
+    """Semantic Gatekeeper tuning.
+
+    The Gatekeeper buffers transcript segments and only releases a
+    `trigger_llm_extraction.<session_id>` payload when the buffer
+    crosses `MIN_WORDS` words or contains one of `KEYWORDS`.
+    `MAX_BUFFER_MS` is a soft cap so a long uninterrupted utterance
+    still flushes eventually.
+    """
+
+    model_config = SettingsConfigDict(env_prefix="GATEKEEPER_")
+
+    MIN_WORDS: int = 4
+    MAX_BUFFER_MS: int = 8000
+    # Comma-separated, case-insensitive substring match.
+    # Default covers both English and common Vietnamese clinical terms.
+    KEYWORDS: str = (
+        "pain,ache,pill,history,allergic,pressure,surgery,days,months,years,"
+        "fever,cough,breath,chest,headache,dizz,nausea,vomit,bleed,swelling,"
+        "đau,sốt,ho,khó thở,chóng mặt,buồn nôn,tiêu chảy,dị ứng,thuốc"
+    )
