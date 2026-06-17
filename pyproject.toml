@@ -1,0 +1,58 @@
+[project]
+name = "clinical-scribe"
+version = "0.1.0"
+description = "Event-driven AI clinical scribe copilot: listens to doctor-patient conversations and emits real-time insights via pub/sub + PydanticAI + Gemini."
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.6.0",
+    "loguru>=0.7.2",
+    "websockets>=13.1",
+    "httpx>=0.27.2",
+    "pydantic-ai>=0.0.14",
+    "python-dotenv>=1.0.1",
+    "typer>=0.12.5",
+    "rich>=13.9.0",
+]
+
+[project.optional-dependencies]
+redis = [
+    "redis[hiredis]>=5.2.0",
+]
+
+[project.scripts]
+clinical-scribe = "src.main:run"
+clinical-scribe-worker = "src.main:run_worker"
+clinical-scribe-push = "src.scripts.push_audio:run"
+
+[build-system]
+requires = ["uv_build>=0.8.17,<0.9.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = "."
+module-name = "src"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+ignore = ["E501"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "ruff>=0.7.0",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+filterwarnings = [
+    "ignore::DeprecationWarning",
+]

@@ -1,0 +1,41 @@
+version: "3.9"
+
+# Local dev stack for the clinical-scribe POC.
+# By default the API runs with the in-process `memory` broker, so this
+# compose file is **only needed** if you want to scale workers across
+# processes (PUBSUB_BACKEND=redis).
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: clinical-scribe-redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  scribe:
+    build: .
+    container_name: clinical-scribe-api
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      APP_HOST: 0.0.0.0
+      APP_PORT: 8000
+      APP_DEBUG: "false"
+      LOG_LEVEL: INFO
+      GEMINI_API_KEY: ${GEMINI_API_KEY:?Set GEMINI_API_KEY in your shell or .env}
+      GEMINI_MODEL: gemini-1.5-flash
+      PUBSUB_BACKEND: redis
+      PUBSUB_REDIS_URL: redis://redis:6379/0
+      MEMORY_SHORT_TERM_TURNS: "10"
+      MEMORY_SUMMARIZE_EVERY_N_TURNS: "8"
+      STT_BACKEND: mock
+      STT_CHUNK_DURATION_MS: "600"
+    ports:
+      - "8000:8000"
+    command: ["uv", "run", "clinical-scribe"]

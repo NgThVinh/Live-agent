@@ -1,0 +1,80 @@
+"""Worker manager — owns the lifecycle of all workers for one process.
+
+One `WorkerManager` is created in the FastAPI lifespan. It:
+  * starts the global workers (context, summarizer, copilot) once
+  * creates a per-session `SttWorker` on first audio chunk for that session
+  * tears everything down on shutdown
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+from src.diarization import RoleMapper
+from src.logger import logger
+from src.memory import MemoryStore
+from src.pubsub import MessageBroker
+from src.transcription import SttService
+from src.workers.base import Worker
+from src.workers.context_worker import ContextWorker
+from src.workers.copilot_worker import CopilotWorker
+from src.workers.stt_worker import SttWorker
+from src.workers.summarization_worker import SummarizationWorker
+
+
+class WorkerManager:
+    """Owns the worker fleet for a single process."""
+
+    def __init__(
+        self,
+        broker: MessageBroker,
+        memory: MemoryStore,
+        stt: SttService,
+        role_mapper: RoleMapper,
+    ) -> None:
+        self.broker = broker
+        self.memory = memory
+        self.stt = stt
+        self.role_mapper = role_mapper
+        self._global_workers: list[Worker] = []
+        self._stt_workers: dict[str, SttWorker] = {}
+        self._started = False
+
+    async def start(self) -> None:
+        if self._started:
+            return
+        await self.broker.start()
+        # Spin up the three process-wide workers.
+        for w in (
+            ContextWorker(self.broker, self.memory),
+            SummarizationWorker(self.broker, self.memory),
+            CopilotWorker(self.broker, self.memory),
+        ):
+            w.start()
+            self._global_workers.append(w)
+        self._started = True
+        logger.info("WorkerManager started ({} global workers)", len(self._global_workers))
+
+    async def stop(self) -> None:
+        # Stop per-session STT workers first (they're reading from
+        # session audio topics), then the globals.
+        for w in list(self._stt_workers.values()):
+            await w.stop()
+        self._stt_workers.clear()
+        for w in self._global_workers:
+            await w.stop()
+        self._global_workers.clear()
+        await self.broker.stop()
+        self._started = False
+        logger.info("WorkerManager stopped")
+
+    def ensure_stt_for(self, session_id: str) -> SttWorker:
+        """Idempotently start the per-session STT worker."""
+        existing = self._stt_workers.get(session_id)
+        if existing is not None:
+            return existing
+        worker = SttWorker(self.broker, self.stt, self.role_mapper, session_id)
+        worker.start()
+        self._stt_workers[session_id] = worker
+        logger.info("Started STT worker for session={}", session_id)
+        return worker

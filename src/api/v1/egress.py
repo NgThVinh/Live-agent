@@ -1,0 +1,122 @@
+"""Insights egress WebSocket.
+
+The dashboard connects to `/api/v1/sessions/{session_id}/insights` and
+receives:
+  * `TranscriptSegment` messages (live captions — both partial and final)
+  * `CopilotInsight` messages (UI cards to render)
+
+We fan-in by subscribing to both `transcript.<session_id>` and
+`insight.<session_id>` on the same socket. The two streams are merged
+by the broker (in-order delivery per topic, no cross-topic ordering
+guarantees — that's the dashboard's problem to handle).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+
+from src.logger import logger
+from src.pubsub import topic_insight, topic_transcript
+from src.schemas.insights import CopilotInsight
+from src.schemas.transcript import TranscriptSegment
+
+router = APIRouter(tags=["egress"])
+
+
+async def _drain(subscription, sink: asyncio.Queue, label: str) -> None:
+    try:
+        async with subscription as sub:
+            while True:
+                msg = await sub.get()
+                if isinstance(msg, dict):
+                    # RedisBroker rehydration — rehydrate based on field shape.
+                    if "type" in msg and "title" in msg and "body" in msg:
+                        msg = CopilotInsight.model_validate(msg)
+                    elif "speaker" in msg and "text" in msg and "kind" in msg:
+                        msg = TranscriptSegment.model_validate(msg)
+                await sink.put((label, msg))
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("Egress drain crashed for {}", label)
+
+
+@router.websocket("/sessions/{session_id}/insights")
+async def insight_egress(websocket: WebSocket, session_id: str) -> None:
+    manager = websocket.app.state.worker_manager
+    broker = manager.broker
+
+    await websocket.accept()
+    logger.info("Egress opened session={} client={}", session_id, websocket.client)
+
+    queue: asyncio.Queue[tuple[str, object]] = asyncio.Queue()
+    transcript_sub = broker.subscribe(topic_transcript(session_id))
+    insight_sub = broker.subscribe(topic_insight(session_id))
+
+    t_task = asyncio.create_task(_drain(transcript_sub, queue, "transcript"))
+    i_task = asyncio.create_task(_drain(insight_sub, queue, "insight"))
+
+    # Block until both drain tasks have actually registered their
+    # subscriptions on the broker. Otherwise the first published
+    # transcript/insight can land before the subs exist and be lost.
+    await transcript_sub.ready.wait()
+    await insight_sub.ready.wait()
+
+    async def sender() -> None:
+        while True:
+            label, msg = await queue.get()
+            try:
+                # `mode="json"` serializes datetimes as ISO strings so
+                # Starlette's send_json doesn't choke on them.
+                payload = (
+                    msg.model_dump(mode="json")
+                    if hasattr(msg, "model_dump")
+                    else msg
+                )
+                await websocket.send_json({"stream": label, "payload": payload})
+                logger.debug("Egress sent stream={} type={}", label, type(msg).__name__)
+            except Exception:
+                logger.exception("Egress send failed")
+                break
+
+    sender_task = asyncio.create_task(sender(), name=f"egress-send:{session_id}")
+
+    # Run the drain tasks and the sender concurrently with a watcher that
+    # detects client disconnects. We deliberately avoid a blocking
+    # `await websocket.receive_text()` in this coroutine because it can
+    # serialize with the sender task on the WebSocket's internal lock.
+    async def watcher() -> None:
+        try:
+            # We don't expect inbound messages, but receive() lets us
+            # detect disconnects promptly. Wrap in wait_for so a stuck
+            # client doesn't block shutdown.
+            while True:
+                try:
+                    await asyncio.wait_for(websocket.receive(), timeout=60.0)
+                except asyncio.TimeoutError:
+                    continue
+        except WebSocketDisconnect:
+            logger.info("Egress watcher saw disconnect session={}", session_id)
+        except Exception:
+            logger.exception("Egress watcher crashed session={}", session_id)
+
+    watcher_task = asyncio.create_task(watcher(), name=f"egress-watch:{session_id}")
+
+    # Wait for the watcher to finish (client disconnected) or the sender
+    # to finish (send error). Whichever happens first, tear down.
+    done, pending = await asyncio.wait(
+        {watcher_task, sender_task},
+        return_when=asyncio.FIRST_COMPLETED,
+    )
+    logger.info("Egress tearing down session={} done={}", session_id, [t.get_name() for t in done])
+
+    for t in (t_task, i_task, sender_task, watcher_task):
+        t.cancel()
+    for t in (t_task, i_task, sender_task, watcher_task):
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await t
+    with contextlib.suppress(Exception):
+        await websocket.close()

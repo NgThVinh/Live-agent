@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>clinical-scribe — Operator Console</title>
+<style>
+  :root {
+    --bg: #0e1116;
+    --panel: #161b22;
+    --panel-2: #1c2230;
+    --border: #2a313c;
+    --text: #d7dde6;
+    --muted: #8a96a8;
+    --accent: #4ea1ff;
+    --good: #2ecc71;
+    --warn: #f1c40f;
+    --bad: #ff5c5c;
+    --insight: #bb86fc;
+    --transcript: #4ea1ff;
+    --partial: #5a6b80;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code, pre { font-family: "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
+
+  /* ====== layout ====== */
+  .app { display: grid; grid-template-rows: auto 1fr; height: 100vh; }
+  header.topbar {
+    display: flex; align-items: center; gap: 16px;
+    padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border);
+  }
+  .brand { font-weight: 600; font-size: 15px; letter-spacing: 0.2px; }
+  .brand .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--good); margin-right: 8px; box-shadow: 0 0 8px var(--good); }
+  .topbar .pill { padding: 2px 8px; border: 1px solid var(--border); border-radius: 12px; font-size: 11px; color: var(--muted); }
+  .topbar .pill b { color: var(--text); font-weight: 600; }
+  .topbar .right { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+
+  .main { display: grid; grid-template-columns: 320px 1fr 360px; gap: 1px; background: var(--border); overflow: hidden; }
+  aside, section { background: var(--panel); overflow: auto; }
+  section.feed { display: flex; flex-direction: column; }
+  .panel-header { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--panel); z-index: 1; }
+  .panel-header h3 { margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); }
+  .panel-body { padding: 12px 14px; }
+
+  /* ====== status pills ====== */
+  .status-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; }
+  .status-row { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+  .status-row .k { color: var(--muted); }
+  .status-row .v { color: var(--text); font-weight: 500; }
+  .led { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: 0 0 auto; }
+  .led.good { background: var(--good); box-shadow: 0 0 6px var(--good); }
+  .led.bad  { background: var(--bad);  box-shadow: 0 0 6px var(--bad); }
+  .led.warn { background: var(--warn); box-shadow: 0 0 6px var(--warn); }
+
+  /* ====== form ====== */
+  label { display: block; margin: 10px 0 4px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--muted); }
+  input[type=text], input[type=number], select {
+    width: 100%; padding: 7px 9px; background: var(--panel-2); border: 1px solid var(--border);
+    border-radius: 6px; color: var(--text); font: inherit; outline: none;
+  }
+  input:focus, select:focus { border-color: var(--accent); }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+  button {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 7px 12px; background: var(--accent); color: #001829; border: none;
+    border-radius: 6px; font: inherit; font-weight: 600; cursor: pointer;
+  }
+  button.secondary { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); font-weight: 500; }
+  button.danger    { background: #4a1f24; color: #ffb4b4; border: 1px solid #6b2a30; font-weight: 500; }
+  button:disabled  { opacity: 0.5; cursor: not-allowed; }
+  button:hover:not(:disabled) { filter: brightness(1.08); }
+  .actions { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+  .kvline { display: flex; justify-content: space-between; font-size: 12px; padding: 3px 0; }
+  .kvline .k { color: var(--muted); }
+  .kvline .v { color: var(--text); }
+
+  /* ====== feed ====== */
+  .feed-list { padding: 8px 14px 16px; flex: 1; overflow: auto; }
+  .card { border: 1px solid var(--border); border-left: 3px solid var(--partial); border-radius: 6px; padding: 8px 10px; margin-bottom: 6px; background: var(--panel-2); font-size: 13px; }
+  .card.partial  { border-left-color: var(--partial); }
+  .card.final    { border-left-color: var(--transcript); }
+  .card.insight  { border-left-color: var(--insight); }
+  .card.summary  { border-left-color: var(--transcript); }
+  .card.action_item { border-left-color: var(--insight); }
+  .card .meta { display: flex; gap: 8px; align-items: center; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+  .badge { padding: 1px 6px; border-radius: 4px; font-size: 10px; text-transform: uppercase; letter-spacing: 0.4px; }
+  .badge.partial  { background: #1c2230; color: var(--partial); border: 1px solid #2a313c; }
+  .badge.final    { background: #10243a; color: var(--transcript); border: 1px solid #1a3a5a; }
+  .badge.summary  { background: #10243a; color: var(--transcript); border: 1px solid #1a3a5a; }
+  .badge.action_item { background: #2a1f3a; color: var(--insight); border: 1px solid #3a2a55; }
+  .badge.suggested_question, .badge.suggested_response, .badge.sentiment_alert, .badge.coding_hint { background: #2a1f3a; color: var(--insight); border: 1px solid #3a2a55; }
+  .badge.urgency-info   { background: #1c2230; color: var(--muted); }
+  .badge.urgency-normal { background: #10243a; color: var(--transcript); }
+  .badge.urgency-high   { background: #4a1f24; color: #ffb4b4; border: 1px solid #6b2a30; }
+  .badge.role-practitioner { background: #1a3a5a; color: #b9dcff; border: 1px solid #2a5680; }
+  .badge.role-patient      { background: #2a1f3a; color: #d6c2ff; border: 1px solid #3a2a55; }
+  .badge.role-other        { background: #1c2230; color: var(--muted); border: 1px solid #2a313c; }
+  .card .title { font-weight: 600; margin-bottom: 2px; }
+  .card .body { color: var(--text); }
+  .card .rationale { color: var(--muted); font-size: 11px; margin-top: 4px; font-style: italic; }
+  .empty { color: var(--muted); text-align: center; padding: 30px 14px; font-size: 12px; }
+
+  /* ====== memory inspector ====== */
+  .session-list { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 10px; }
+  .session-chip { background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; padding: 2px 9px; font-size: 11px; cursor: pointer; }
+  .session-chip.active { background: var(--accent); color: #001829; border-color: var(--accent); }
+  .memory-section { margin-top: 14px; }
+  .memory-section h4 { margin: 0 0 6px; font-size: 11px; text-transform: uppercase; color: var(--muted); letter-spacing: 0.5px; }
+  .turn { padding: 5px 8px; border-left: 2px solid var(--border); margin-bottom: 4px; background: var(--panel-2); border-radius: 0 4px 4px 0; font-size: 12px; }
+  .turn .speaker { font-weight: 600; margin-right: 6px; }
+  .turn.speaker-agent { border-left-color: var(--accent); }
+  .turn.speaker-patient { border-left-color: var(--insight); }
+  .summary { padding: 6px 8px; border-left: 2px solid var(--warn); background: var(--panel-2); border-radius: 0 4px 4px 0; font-size: 12px; }
+  pre.raw { background: var(--panel-2); border: 1px solid var(--border); border-radius: 4px; padding: 6px 8px; font-size: 11px; max-height: 120px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
+
+  /* ====== log strip ====== */
+  .toast { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,0.4); z-index: 10; max-width: 80%; }
+  .toast.error { border-color: var(--bad); color: #ffb4b4; }
+  .toast.ok    { border-color: var(--good); color: #b7f5cd; }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- =================== TOP BAR =================== -->
+  <header class="topbar">
+    <div class="brand"><span class="dot" id="healthDot"></span>clinical-scribe <span class="pill" id="versionPill">v0.1.0</span></div>
+    <span class="pill" id="uptimePill">uptime —</span>
+    <span class="pill" id="sessionPill">no session</span>
+    <div class="right">
+      <button class="secondary" id="btnRefresh" title="Re-fetch /api/v1/status">↻ Status</button>
+      <a class="pill" href="/docs" target="_blank">/docs</a>
+    </div>
+  </header>
+
+  <!-- =================== MAIN =================== -->
+  <div class="main">
+
+    <!-- =================== LEFT: CONFIG =================== -->
+    <aside>
+      <div class="panel-header"><h3>Session &amp; Pipeline</h3></div>
+      <div class="panel-body">
+
+        <label>Session ID</label>
+        <input type="text" id="sessionId" value="demo-ui" />
+
+        <div class="row" style="margin-top: 10px;">
+          <div>
+            <label>Turns</label>
+            <input type="number" id="turns" value="6" min="1" max="40" />
+          </div>
+          <div>
+            <label>Chunks/turn</label>
+            <input type="number" id="chunksPerTurn" value="2" min="1" max="10" />
+          </div>
+        </div>
+
+        <div class="row">
+          <div>
+            <label>Chunk interval (ms)</label>
+            <input type="number" id="chunkIntervalMs" value="80" min="0" max="2000" />
+          </div>
+          <div>
+            <label>Speaker pattern</label>
+            <select id="speakerPattern">
+              <option value="alternating">alternating</option>
+              <option value="agent">agent only</option>
+              <option value="patient">patient only</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button id="btnPush" title="Publish mock audio to audio_stream.{session}">▶ Push mock audio</button>
+          <button class="secondary" id="btnConnect" title="Open egress WebSocket for the session">⏵ Connect to egress</button>
+          <button class="secondary" id="btnDisconnect" disabled>⏹ Disconnect</button>
+          <button class="danger"    id="btnClear" title="Wipe this session's memory tiers">⨯ Clear session memory</button>
+        </div>
+
+        <div class="memory-section">
+          <h4>3rd-Party Observer · role mapping</h4>
+          <p style="color: var(--muted); font-size: 11px; margin: 4px 0 8px;">
+            Tell the role mapper which raw speaker label belongs to the
+            <b>live agent</b> (the practitioner with this UI). In production
+            the user does this once at session start.
+          </p>
+          <div class="row">
+            <div>
+              <label>I am speaker</label>
+              <select id="practitionerLabel">
+                <option value="">(heuristic)</option>
+                <option value="SPEAKER_00">SPEAKER_00</option>
+                <option value="SPEAKER_01">SPEAKER_01</option>
+                <option value="SPEAKER_02">SPEAKER_02</option>
+              </select>
+            </div>
+            <div style="display:flex; align-items:flex-end;">
+              <button class="secondary" id="btnSetSpeaker">Apply</button>
+            </div>
+          </div>
+          <div id="roleOverrideStatus" style="color: var(--muted); font-size: 11px; margin-top: 6px;">
+            (no override — using heuristic)
+          </div>
+        </div>
+
+        <div class="memory-section">
+          <h4>Component status</h4>
+          <div class="status-grid" id="statusGrid">
+            <div class="status-row"><span class="led" id="ledBroker"></span><span class="k">broker</span><span class="v" id="vBroker">—</span></div>
+            <div class="status-row"><span class="led" id="ledStt"></span><span class="k">stt</span><span class="v" id="vStt">—</span></div>
+            <div class="status-row"><span class="led" id="ledGemini"></span><span class="k">gemini</span><span class="v" id="vGemini">—</span></div>
+            <div class="status-row"><span class="led" id="ledMem"></span><span class="k">memory</span><span class="v" id="vMem">—</span></div>
+            <div class="status-row"><span class="led" id="ledCtx"></span><span class="k">context</span><span class="v" id="vCtx">—</span></div>
+            <div class="status-row"><span class="led" id="ledCop"></span><span class="k">copilot</span><span class="v" id="vCop">—</span></div>
+            <div class="status-row"><span class="led" id="ledSum"></span><span class="k">summarizer</span><span class="v" id="vSum">—</span></div>
+            <div class="status-row"><span class="led" id="ledWs"></span><span class="k">egress</span><span class="v" id="vWs">—</span></div>
+          </div>
+        </div>
+
+        <div class="memory-section">
+          <h4>Counts</h4>
+          <div class="kvline"><span class="k">sessions in memory</span><span class="v" id="cSessions">—</span></div>
+          <div class="kvline"><span class="k">STT workers</span><span class="v" id="cStt">—</span></div>
+          <div class="kvline"><span class="k">short-term turns</span><span class="v" id="cShort">—</span></div>
+          <div class="kvline"><span class="k">mid-term summaries</span><span class="v" id="cMid">—</span></div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- =================== CENTER: LIVE FEED =================== -->
+    <section class="feed">
+      <div class="panel-header">
+        <h3>Live feed — <span id="feedSession">no session</span></h3>
+        <div>
+          <button class="secondary" id="btnClearFeed" title="Clear local feed">⨯ Clear</button>
+        </div>
+      </div>
+      <div class="feed-list" id="feed">
+        <div class="empty">Connect to the egress, then push mock audio to see live transcripts and copilot insights.</div>
+      </div>
+    </section>
+
+    <!-- =================== RIGHT: MEMORY =================== -->
+    <aside>
+      <div class="panel-header">
+        <h3>Memory inspector</h3>
+        <button class="secondary" id="btnRefreshMem">↻</button>
+      </div>
+      <div class="panel-body">
+        <div class="session-list" id="sessionList"></div>
+
+        <div class="memory-section">
+          <h4>Short-term (working)</h4>
+          <div id="memShort"><div class="empty">no session</div></div>
+        </div>
+        <div class="memory-section">
+          <h4>Mid-term (rolling summaries)</h4>
+          <div id="memMid"><div class="empty">no session</div></div>
+        </div>
+        <div class="memory-section">
+          <h4>Long-term (knowledge base)</h4>
+          <div id="memLong"><div class="empty">no session</div></div>
+        </div>
+        <div class="memory-section">
+          <h4>Raw</h4>
+          <pre class="raw" id="memRaw">{}</pre>
+        </div>
+      </div>
+    </aside>
+
+  </div>
+</div>
+
+<script>
+/* =================================================================
+   clinical-scribe — operator console
+   Talks to the FastAPI host: REST for status / memory / push,
+   WebSocket for the egress stream.
+================================================================= */
+
+const $ = (id) => document.getElementById(id);
+let egress = null;
+let selectedSession = null;   // memory inspector selection
+let autoMemTimer = null;
+
+function toast(msg, kind = "ok", ms = 2500) {
+  const t = document.createElement("div");
+  t.className = "toast " + kind;
+  t.textContent = msg;
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), ms);
+}
+
+async function jget(path) {
+  const r = await fetch(path);
+  if (!r.ok) throw new Error(`${path} → HTTP ${r.status}`);
+  return r.json();
+}
+async function jpost(path, body) {
+  const r = await fetch(path, { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error(`${path} → HTTP ${r.status}: ${await r.text()}`);
+  return r.json();
+}
+
+function setLed(el, state) {
+  el.classList.remove("good", "bad", "warn");
+  if (state === "good") el.classList.add("good");
+  else if (state === "bad") el.classList.add("bad");
+  else if (state === "warn") el.classList.add("warn");
+}
+
+function fmtUptime(s) {
+  if (s < 60) return s.toFixed(0) + "s";
+  if (s < 3600) return Math.floor(s/60) + "m " + Math.floor(s%60) + "s";
+  return Math.floor(s/3600) + "h " + Math.floor((s%3600)/60) + "m";
+}
+
+function escape(s) {
+  return String(s).replace(/[&<>]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+}
+
+/* ===== status ===== */
+async function refreshStatus() {
+  try {
+    const s = await jget("/api/v1/status");
+    $("versionPill").textContent = "v" + s.service.version;
+    $("uptimePill").textContent = "uptime " + fmtUptime(s.service.uptime_s);
+    setLed($("healthDot"), "good");
+
+    // Component pills
+    $("vBroker").textContent = s.broker.type.replace("Broker", "");
+    setLed($("ledBroker"), s.broker.started ? "good" : "bad");
+    $("vStt").textContent = s.stt.type.replace("Service", "");
+    setLed($("ledStt"), "good");
+    $("vGemini").textContent = s.gemini.model.replace("gemini-", "");
+    setLed($("ledGemini"), s.gemini.configured ? "good" : "bad");
+
+    const totalShort = s.memory.total_short_term_turns;
+    const totalMid = s.memory.total_mid_term_summaries;
+    setLed($("ledMem"), totalShort >= 0 ? "good" : "bad");
+    $("vMem").textContent = totalShort + " turns";
+
+    const g = Object.fromEntries(s.workers.global.map(w => [w.name, w.running]));
+    setLed($("ledCtx"), g["context"] ? "good" : "bad");
+    $("vCtx").textContent = g["context"] ? "running" : "stopped";
+    setLed($("ledCop"), g["copilot"] ? "good" : "bad");
+    $("vCop").textContent = g["copilot"] ? "running" : "stopped";
+    setLed($("ledSum"), g["summarizer"] ? "good" : "bad");
+    $("vSum").textContent = g["summarizer"] ? "running" : "stopped";
+    setLed($("ledWs"), egress && egress.readyState === 1 ? "good" : (egress ? "warn" : "bad"));
+    $("vWs").textContent = egress ? (egress.readyState === 1 ? "connected" : "closed") : "idle";
+
+    $("cSessions").textContent = s.memory.session_count;
+    $("cStt").textContent = s.workers.stt_sessions.length;
+    $("cShort").textContent = totalShort;
+    $("cMid").textContent = totalMid;
+
+    renderSessionList(s.memory.sessions);
+  } catch (e) {
+    setLed($("healthDot"), "bad");
+    toast("Status fetch failed: " + e.message, "error");
+  }
+}
+
+/* ===== memory inspector ===== */
+function renderSessionList(sessions) {
+  const wrap = $("sessionList");
+  const cur = selectedSession || $("sessionId").value.trim();
+  wrap.innerHTML = "";
+  if (sessions.length === 0) {
+    wrap.innerHTML = '<div class="empty" style="padding:6px;">no sessions</div>';
+    return;
+  }
+  sessions.forEach(s => {
+    const c = document.createElement("div");
+    c.className = "session-chip" + (s === cur ? " active" : "");
+    c.textContent = s;
+    c.onclick = () => { selectedSession = s; refreshMemory(); renderSessionList(sessions); };
+    wrap.appendChild(c);
+  });
+  if (cur && !sessions.includes(cur)) selectedSession = null;
+}
+
+async function refreshMemory() {
+  const sid = selectedSession || $("sessionId").value.trim();
+  if (!sid) return;
+  try {
+    const m = await jget("/api/v1/sessions/" + encodeURIComponent(sid) + "/memory");
+    $("memRaw").textContent = JSON.stringify(m, null, 2);
+
+    // short-term
+    const sh = $("memShort");
+    if (!m.short_term.length) { sh.innerHTML = '<div class="empty" style="padding:6px;">empty</div>'; }
+    else {
+      sh.innerHTML = m.short_term.map(t => `
+        <div class="turn speaker-${escape(t.speaker)}">
+          <span class="speaker">${escape(t.speaker)}</span>
+          ${escape(t.text)}
+        </div>`).join("");
+    }
+    // mid-term
+    const mi = $("memMid");
+    if (!m.mid_term.length) { mi.innerHTML = '<div class="empty" style="padding:6px;">no summaries yet</div>'; }
+    else {
+      mi.innerHTML = m.mid_term.map(s => `<div class="summary">${escape(s.text)}</div>`).join("");
+    }
+    // long-term
+    const lo = $("memLong");
+    if (!m.long_term.length) { lo.innerHTML = '<div class="empty" style="padding:6px;">empty</div>'; }
+    else {
+      lo.innerHTML = m.long_term.map(f => `
+        <div class="turn"><span class="speaker">${escape(f.title)}</span>${escape(f.body)}</div>
+      `).join("");
+    }
+  } catch (e) {
+    toast("Memory fetch failed: " + e.message, "error");
+  }
+}
+
+/* ===== egress WebSocket ===== */
+function connectEgress() {
+  const sid = $("sessionId").value.trim();
+  if (!sid) { toast("Set a session id first", "error"); return; }
+  disconnectEgress();
+  $("feedSession").textContent = sid;
+  $("sessionPill").textContent = "session: " + sid;
+  $("feed").innerHTML = '<div class="empty">Connecting to egress…</div>';
+
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  egress = new WebSocket(`${proto}://${location.host}/api/v1/sessions/${encodeURIComponent(sid)}/insights`);
+  egress.onopen = () => {
+    setLed($("ledWs"), "good");
+    $("vWs").textContent = "connected";
+    $("feed").innerHTML = "";
+    $("btnDisconnect").disabled = false;
+    $("btnConnect").disabled = true;
+    toast("Egress connected", "ok");
+  };
+  egress.onmessage = (ev) => {
+    let msg; try { msg = JSON.parse(ev.data); } catch { return; }
+    handleStreamMessage(msg);
+  };
+  egress.onclose = () => {
+    setLed($("ledWs"), "bad");
+    $("vWs").textContent = "closed";
+    $("btnDisconnect").disabled = true;
+    $("btnConnect").disabled = false;
+    toast("Egress closed", "ok");
+  };
+  egress.onerror = () => toast("Egress error", "error");
+}
+
+function disconnectEgress() {
+  if (egress) { try { egress.close(); } catch {} egress = null; }
+}
+
+function handleStreamMessage(msg) {
+  const list = $("feed");
+  if (list.querySelector(".empty")) list.innerHTML = "";
+  if (msg.stream === "transcript") addTranscriptCard(list, msg.payload);
+  else if (msg.stream === "insight") addInsightCard(list, msg.payload);
+}
+
+function addTranscriptCard(list, t) {
+  const card = document.createElement("div");
+  card.className = "card " + t.kind;
+  const role = t.speaker_role || "other";
+  card.innerHTML = `
+    <div class="meta">
+      <span class="badge ${t.kind}">${escape(t.kind)}</span>
+      <span class="badge role-${role}">${escape(role)}</span>
+      <span>${escape(t.speaker)}</span>
+      <span>·</span>
+      <span>${t.start_ms}–${t.end_ms} ms</span>
+    </div>
+    <div class="body">${escape(t.text)}</div>
+  `;
+  list.appendChild(card);
+  pruneFeed();
+  list.parentElement.scrollTop = list.parentElement.scrollHeight;
+}
+
+function addInsightCard(list, i) {
+  const card = document.createElement("div");
+  card.className = "card " + i.type;
+  const role = (i.source && i.source.speaker_role) || "other";
+  card.innerHTML = `
+    <div class="meta">
+      <span class="badge ${i.type}">${escape(i.type)}</span>
+      <span class="badge urgency-${i.urgency}">${escape(i.urgency)}</span>
+      <span class="badge role-${role}">${escape(role)}</span>
+      <span>${escape(i.source?.speaker || "")}</span>
+    </div>
+    <div class="title">${escape(i.title)}</div>
+    <div class="body">${escape(i.body)}</div>
+    ${i.rationale ? `<div class="rationale">— ${escape(i.rationale)}</div>` : ""}
+  `;
+  list.appendChild(card);
+  pruneFeed();
+  list.parentElement.scrollTop = list.parentElement.scrollHeight;
+}
+
+const FEED_MAX = 200;
+function pruneFeed() {
+  const list = $("feed");
+  while (list.children.length > FEED_MAX) list.removeChild(list.firstChild);
+}
+
+/* ===== actions ===== */
+async function pushAudio() {
+  const body = {
+    session_id: $("sessionId").value.trim(),
+    turns: parseInt($("turns").value, 10),
+    chunks_per_turn: parseInt($("chunksPerTurn").value, 10),
+    chunk_interval_ms: parseInt($("chunkIntervalMs").value, 10),
+    speaker_pattern: $("speakerPattern").value,
+  };
+  if (!body.session_id) { toast("Set a session id first", "error"); return; }
+  try {
+    const r = await jpost("/api/v1/test/push", body);
+    toast(`Pushed ${r.chunks_published} chunks across ${r.turns} turns`, "ok");
+    refreshStatus();
+    refreshMemory();
+  } catch (e) { toast("Push failed: " + e.message, "error"); }
+}
+
+async function clearMemory() {
+  const sid = $("sessionId").value.trim();
+  if (!sid) { toast("Set a session id first", "error"); return; }
+  try {
+    await jpost("/api/v1/test/clear-memory", { session_id: sid });
+    toast("Cleared memory for " + sid, "ok");
+    refreshMemory();
+  } catch (e) { toast("Clear failed: " + e.message, "error"); }
+}
+
+async function setPractitionerLabel() {
+  const sid = $("sessionId").value.trim();
+  if (!sid) { toast("Set a session id first", "error"); return; }
+  const speaker = $("practitionerLabel").value || null;
+  try {
+    const r = await jpost("/api/v1/test/set-speaker", { session_id: sid, speaker });
+    $("roleOverrideStatus").textContent = speaker
+      ? "Practitioner = " + speaker + " (others → patient)"
+      : "(no override — using heuristic)";
+    toast(r.message, "ok");
+  } catch (e) { toast("Set-speaker failed: " + e.message, "error"); }
+}
+
+/* ===== wire up ===== */
+$("btnRefresh").onclick = refreshStatus;
+$("btnRefreshMem").onclick = refreshMemory;
+$("btnPush").onclick = pushAudio;
+$("btnConnect").onclick = connectEgress;
+$("btnDisconnect").onclick = disconnectEgress;
+$("btnClear").onclick = clearMemory;
+$("btnClearFeed").onclick = () => { $("feed").innerHTML = '<div class="empty">cleared</div>'; };
+$("btnSetSpeaker").onclick = setPractitionerLabel;
+
+/* initial + auto-refresh */
+refreshStatus();
+refreshMemory();
+setInterval(refreshStatus, 3000);
+setInterval(refreshMemory, 5000);
+
+/* if the user is typing in the session box, keep the pill in sync */
+$("sessionId").addEventListener("input", () => {
+  $("sessionPill").textContent = $("sessionId").value ? "session: " + $("sessionId").value : "no session";
+});
+</script>
+</body>
+</html>
