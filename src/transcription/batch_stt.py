@@ -203,4 +203,53 @@ class NoopVad:
         return
 
 
-__all__ = ["NoopVad", "PcmBuffer", "VadEngine", "WebRtcVad"]
+class TextStitcher:
+    """Word-level overlap dedup for the Trigger B path.
+
+    The orchestrator's Trigger B sends overlapping audio to the batch STT
+    engine (the last `overlap_ms` is retained between slices). The engine
+    returns text that overlaps with the previous partial. This class
+    finds the longest word-level suffix of `previous` that is a prefix
+    of `current` and concatenates: `previous + " " + current[overlap_words:]`.
+
+    Tokenization is `text.split()` so punctuation stays attached to its
+    word. This is intentional — Whisper outputs punctuation attached,
+    and matching on word boundaries is more stable than on characters
+    (where the engine may add or drop spaces or apostrophes).
+
+    Edge cases:
+      * `previous == ""`                → return `current`
+      * `current == ""`                 → return `previous`
+      * overlap == 0 words              → return `previous + " " + current`
+      * overlap >= len(current) words   → return `previous` (current is a strict subset)
+      * overlap >= len(previous) words  → return `current` (previous is a strict subset)
+    """
+
+    @staticmethod
+    def merge(previous: str, current: str) -> str:
+        prev_words = previous.split()
+        curr_words = current.split()
+        # Find the longest k such that prev_words[-k:] == curr_words[:k].
+        # Start from the largest possible k and shrink.
+        max_k = min(len(prev_words), len(curr_words))
+        for k in range(max_k, 0, -1):
+            if prev_words[-k:] == curr_words[:k]:
+                if k == len(curr_words):
+                    return previous  # current is a strict subset
+                return previous + " " + " ".join(curr_words[k:])
+        # No prefix overlap — check if all of `previous` appears as a
+        # contiguous substring of `current` (previous is a strict subset).
+        if len(prev_words) > 1 and len(curr_words) >= len(prev_words):
+            prev_tuple = tuple(prev_words)
+            for i in range(len(curr_words) - len(prev_words) + 1):
+                if tuple(curr_words[i : i + len(prev_words)]) == prev_tuple:
+                    return current
+        # No overlap
+        if not prev_words:
+            return current
+        if not curr_words:
+            return previous
+        return previous + " " + current
+
+
+__all__ = ["NoopVad", "PcmBuffer", "TextStitcher", "VadEngine", "WebRtcVad"]

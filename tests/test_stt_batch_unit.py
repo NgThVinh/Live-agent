@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from src.transcription.batch_stt import NoopVad, PcmBuffer, VadEngine, WebRtcVad  # noqa: F401
+from src.transcription.batch_stt import NoopVad, PcmBuffer, TextStitcher, VadEngine, WebRtcVad  # noqa: F401
 
 
 def test_pcm_buffer_duration_ms_after_appends() -> None:
@@ -119,3 +119,45 @@ def test_web_rtc_vad_satisfies_vad_engine_protocol() -> None:
     assert isinstance(vad, VadEngine) or (hasattr(vad, "trailing_silence_ms") and hasattr(vad, "reset"))
     assert vad.trailing_silence_ms(b"\x00\x00" * 4800) == 300  # sanity check
     vad.reset()  # must not raise
+
+
+def test_stitcher_empty_previous_returns_current() -> None:
+    assert TextStitcher.merge("", "hello world") == "hello world"
+
+
+def test_stitcher_empty_current_returns_previous() -> None:
+    assert TextStitcher.merge("hello world", "") == "hello world"
+
+
+def test_stitcher_zero_overlap_concatenates() -> None:
+    assert TextStitcher.merge("foo", "bar") == "foo bar"
+
+
+def test_stitcher_full_overlap_returns_previous() -> None:
+    assert TextStitcher.merge("hello world", "hello world") == "hello world"
+
+
+def test_stitcher_word_level_overlap() -> None:
+    # previous ends "the quick brown fox"; new is "brown fox jumps over"
+    # overlap is the two words "brown fox"
+    out = TextStitcher.merge("the quick brown fox", "brown fox jumps over")
+    assert out == "the quick brown fox jumps over"
+
+
+def test_stitcher_overlap_longer_than_current() -> None:
+    # current is a strict subset of previous
+    out = TextStitcher.merge("alpha beta gamma", "beta gamma")
+    assert out == "alpha beta gamma"
+
+
+def test_stitcher_overlap_longer_than_previous() -> None:
+    # previous is a strict subset of current
+    out = TextStitcher.merge("beta gamma", "alpha beta gamma delta")
+    assert out == "alpha beta gamma delta"
+
+
+def test_stitcher_punctuation_attached_to_word() -> None:
+    # Punctuation lives with its word — the overlap matcher treats
+    # "fox." as a single token.
+    out = TextStitcher.merge("the quick brown fox.", "brown fox. jumps over")
+    assert out == "the quick brown fox. jumps over"
