@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from src.transcription.batch_stt import PcmBuffer, WebRtcVad
+from src.transcription.batch_stt import NoopVad, PcmBuffer, VadEngine, WebRtcVad  # noqa: F401
 
 
 def test_pcm_buffer_duration_ms_after_appends() -> None:
@@ -81,3 +81,41 @@ def test_vad_reports_only_trailing_silence() -> None:
 def test_vad_raises_on_unsupported_frame_duration() -> None:
     with pytest.raises(ValueError):
         WebRtcVad(frame_duration_ms=15)  # not 10/20/30
+
+
+def test_noop_vad_always_reports_zero_silence() -> None:
+    """NoopVad is the 'Trigger A disabled' baseline — useful for A/B benchmarks
+    that want to isolate Trigger B's behavior."""
+    from src.transcription.batch_stt import NoopVad  # noqa: F811
+
+    vad = NoopVad()
+    # All silence → still 0 (this is the point of NoopVad)
+    assert vad.trailing_silence_ms(b"\x00\x00" * 4800) == 0
+    # All speech → 0
+    assert vad.trailing_silence_ms(b"\xff\x7f\x00\x80" * 1200) == 0
+    # Mixed → 0 (NoopVad ignores content)
+    assert vad.trailing_silence_ms(b"\xff\x7f" * 1000 + b"\x00\x00" * 1000) == 0
+    # Empty → 0
+    assert vad.trailing_silence_ms(b"") == 0
+
+
+def test_noop_vad_reset_is_a_noop() -> None:
+    from src.transcription.batch_stt import NoopVad  # noqa: F811
+
+    vad = NoopVad()
+    # Should not raise; state is irrelevant
+    vad.reset()
+    vad.reset()
+    assert vad.trailing_silence_ms(b"\x00" * 100) == 0
+
+
+def test_web_rtc_vad_satisfies_vad_engine_protocol() -> None:
+    """Structural check that WebRtcVad conforms to the VadEngine contract."""
+    from src.transcription.batch_stt import VadEngine, WebRtcVad  # noqa: F811
+
+    vad = WebRtcVad(aggressiveness=2, frame_duration_ms=30)
+    # The Protocol has trailing_silence_ms + reset; calling them must work.
+    # If WebRtcVad's signature drifts, this test fails at the call site.
+    assert isinstance(vad, VadEngine) or (hasattr(vad, "trailing_silence_ms") and hasattr(vad, "reset"))
+    assert vad.trailing_silence_ms(b"\x00\x00" * 4800) == 300  # sanity check
+    vad.reset()  # must not raise

@@ -22,6 +22,8 @@ See the project plan for the full algorithm spec.
 
 from __future__ import annotations
 
+from typing import Protocol, runtime_checkable
+
 
 class PcmBuffer:
     """Stateful PCM16-mono byte buffer indexed by milliseconds.
@@ -167,3 +169,38 @@ class WebRtcVad:
 
 
 __all__ = ["PcmBuffer", "WebRtcVad"]
+
+
+@runtime_checkable
+class VadEngine(Protocol):
+    """Pluggable voice-activity detector. Reports trailing-silence duration in
+    a PCM16 mono 16 kHz buffer. Implementations are pure (no I/O).
+
+    The orchestrator owns a `VadEngine` instance and queries it once per
+    chunk. Implementations may be stateful (e.g. WebRTC's rolling state),
+    but the contract is `trailing_silence_ms(pcm) -> int` — the trailing
+    silence in the supplied buffer, in milliseconds.
+    """
+
+    def trailing_silence_ms(self, pcm: bytes) -> int:
+        """Return ms of silence at the END of `pcm`. 0 = all speech."""
+        ...
+
+    def reset(self) -> None:
+        """Drop any internal per-call state. No-op for stateless impls."""
+        ...
+
+
+class NoopVad:
+    """VAD that always reports 0 ms silence — Trigger A never fires; only
+    Trigger B (time-based force-cut) drives segmentation. Useful as a
+    baseline for A/B benchmarks and for tests that don't care about VAD."""
+
+    def trailing_silence_ms(self, pcm: bytes) -> int:
+        return 0
+
+    def reset(self) -> None:
+        return
+
+
+__all__ = ["NoopVad", "PcmBuffer", "VadEngine", "WebRtcVad"]
