@@ -8,8 +8,11 @@ Test naming follows the existing test_stt_* convention in this directory.
 
 from __future__ import annotations
 
+import base64
+
 import pytest
 
+from src.schemas.audio import AudioChunk
 from src.transcription.batch_stt import (
     MockEngine,  # noqa: F401
     NoopEngine,  # noqa: F401
@@ -19,6 +22,23 @@ from src.transcription.batch_stt import (
     VadEngine,  # noqa: F401
     WebRtcVad,
 )
+
+
+def make_audio_chunk(*, speaker: str, pcm_bytes: bytes, sample_rate: int = 16000) -> AudioChunk:
+    """Construct an AudioChunk from raw PCM bytes for tests.
+
+    Mirrors the wire format the live mic produces: PCM16 mono,
+    base64-encoded. `sample_rate` is informational — the wrapper assumes
+    16 kHz everywhere, so the helper assumes it too unless overridden.
+    """
+    return AudioChunk(
+        session_id="sess-1",
+        seq=0,
+        speaker=speaker,
+        audio_b64=base64.b64encode(pcm_bytes).decode("ascii"),
+        sample_rate=sample_rate,
+        is_final=False,
+    )
 
 
 def test_pcm_buffer_duration_ms_after_appends() -> None:
@@ -197,3 +217,93 @@ async def test_mock_engine_rotates_through_scripts_then_repeats_last() -> None:
     assert await eng.transcribe_pcm("sess", "agent_01", b"\x00", 16000) == ""
     # Subsequent calls also stay empty
     assert await eng.transcribe_pcm("sess", "agent_01", b"\x00", 16000) == ""
+
+
+async def test_orchestrator_trigger_a_slices_on_silence_and_emits_final() -> None:
+    """Trigger A: VAD >= silence_ms → slice, transcribe, emit final, clear."""
+    from src.transcription.batch_stt import BatchSttOrchestrator
+
+    # --- Stub engine: returns a fixed string per call ---
+    transcribe_calls: list[bytes] = []
+
+    class StubEngine:
+        async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate):
+            transcribe_calls.append(pcm)
+            return f"transcribed({len(pcm)})"
+
+    # --- Stub VAD: reports trailing silence by scanning back from the end ---
+    # Bytes that are pairs of 0x00 are "silence" (b"\x00\x00"); anything
+    # else is "speech". Walking back from the end in 2-byte (1 sample) steps
+    # lets us count how many of the *trailing* bytes are silence.
+    class StubVadAllSilence:
+        def trailing_silence_ms(self, pcm: bytes) -> int:
+            # Each silent sample is 2 bytes (PCM16 mono). Walk back in 2-byte
+            # chunks; stop at the first non-zero sample.
+            n = len(pcm)
+            silent_samples = 0
+            i = n - 2
+            while i >= 0:
+                if pcm[i] == 0 and pcm[i + 1] == 0:
+                    silent_samples += 1
+                    i -= 2
+                else:
+                    break
+            return int(silent_samples * 1000 / 16000)
+
+        def reset(self) -> None:
+            return
+
+    eng = StubEngine()
+    vad = StubVadAllSilence()
+    orch = BatchSttOrchestrator(
+        engine=eng,
+        vad=vad,
+        max_buffer_ms=5000,
+        overlap_ms=1500,
+        silence_ms=500,
+        sample_rate=16000,
+    )
+
+    # Feed 300 ms of "speech" (arbitrary bytes — engine is stubbed)
+    speech_chunk = make_audio_chunk(
+        speaker="agent_01",
+        pcm_bytes=b"\x00\x01" * (16000 * 300 // 1000),  # 300 ms
+        sample_rate=16000,
+    )
+    segments = [seg async for seg in orch.feed("sess-1", speech_chunk)]
+    # With StubVadAllSilence, even the first chunk's trailing silence is 300 ms.
+    # silence_ms=500 is NOT met (300 < 500), so NO segment is emitted yet.
+    assert segments == []
+    assert len(transcribe_calls) == 0
+
+    # Feed a silence chunk that pushes trailing silence past 500 ms.
+    silence_chunk = make_audio_chunk(
+        speaker="agent_01",
+        pcm_bytes=b"\x00\x00" * (16000 * 300 // 1000),  # 300 ms silence
+        sample_rate=16000,
+    )
+    segments = [seg async for seg in orch.feed("sess-1", silence_chunk)]
+    # Total buffer is now 600 ms; trailing silence is 300 ms → still < 500 ms.
+    assert segments == []
+    assert len(transcribe_calls) == 0
+
+    # Another 300 ms of silence → trailing silence now 600 ms → Trigger A fires.
+    silence_chunk_2 = make_audio_chunk(
+        speaker="agent_01",
+        pcm_bytes=b"\x00\x00" * (16000 * 300 // 1000),
+        sample_rate=16000,
+    )
+    segments = [seg async for seg in orch.feed("sess-1", silence_chunk_2)]
+    # Engine called exactly once with the 900 ms buffer
+    assert len(transcribe_calls) == 1
+    assert len(transcribe_calls[0]) == 16000 * 2 * 900 // 1000  # 900 ms of PCM
+    # One final segment emitted
+    assert len(segments) == 1
+    seg = segments[0]
+    assert seg.kind == "final"
+    assert seg.text == f"transcribed({len(transcribe_calls[0])})"
+    assert seg.speaker == "agent_01"
+    assert seg.start_ms == 0
+    assert seg.end_ms == 900
+    # Confidence defaults to 1.0 (Whisper response_format=text doesn't return segment confidence)
+    assert seg.confidence == 1.0
