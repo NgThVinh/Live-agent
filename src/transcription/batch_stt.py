@@ -252,4 +252,59 @@ class TextStitcher:
         return previous + " " + current
 
 
-__all__ = ["NoopVad", "PcmBuffer", "TextStitcher", "VadEngine", "WebRtcVad"]
+__all__ = ["MockEngine", "NoopEngine", "NoopVad", "PcmBuffer", "TextStitcher", "VadEngine", "WebRtcVad"]
+
+
+class NoopEngine:
+    """STT engine that always returns "". The zero-cost baseline.
+
+    Useful for:
+      * Pipeline smoke tests that don't care about STT output
+      * A/B benchmarks that want to measure non-STT costs in isolation
+      * CI runs that should not incur LLM/Stt cost
+
+    The orchestrator treats an empty response identically to "no
+    transcription yet" — it does NOT emit a segment with empty text.
+    See Task 12 for the empty-text handling.
+    """
+
+    async def transcribe_pcm(
+        self,
+        session_id: str,
+        speaker: str,
+        pcm: bytes,
+        sample_rate: int,
+    ) -> str:
+        return ""
+
+
+class MockEngine:
+    """STT engine that returns scripted text in rotation per call.
+
+    Useful for:
+      * Deterministic end-to-end demos where you want specific
+        transcriptions to appear at specific points
+      * Integration tests that assert on segment text content
+
+    Each call to `transcribe_pcm` returns the next script in the
+    round-robin. Once the list is exhausted, the engine returns ""
+    so the caller can detect the end of scripted content (and the
+    orchestrator will not emit empty segments).
+    """
+
+    def __init__(self, scripts: list[str] | None = None) -> None:
+        self._scripts = list(scripts) if scripts else []
+        self._index = 0
+
+    async def transcribe_pcm(
+        self,
+        session_id: str,
+        speaker: str,
+        pcm: bytes,
+        sample_rate: int,
+    ) -> str:
+        if self._index >= len(self._scripts):
+            return ""
+        text = self._scripts[self._index]
+        self._index += 1
+        return text

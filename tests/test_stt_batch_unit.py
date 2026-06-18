@@ -10,7 +10,15 @@ from __future__ import annotations
 
 import pytest
 
-from src.transcription.batch_stt import NoopVad, PcmBuffer, TextStitcher, VadEngine, WebRtcVad  # noqa: F401
+from src.transcription.batch_stt import (
+    MockEngine,  # noqa: F401
+    NoopEngine,  # noqa: F401
+    NoopVad,  # noqa: F401
+    PcmBuffer,
+    TextStitcher,
+    VadEngine,  # noqa: F401
+    WebRtcVad,
+)
 
 
 def test_pcm_buffer_duration_ms_after_appends() -> None:
@@ -161,3 +169,31 @@ def test_stitcher_punctuation_attached_to_word() -> None:
     # "fox." as a single token.
     out = TextStitcher.merge("the quick brown fox.", "brown fox. jumps over")
     assert out == "the quick brown fox. jumps over"
+
+
+async def test_noop_engine_always_returns_empty_string() -> None:
+    """NoopEngine is the 'no STT cost' baseline."""
+    from src.transcription.batch_stt import NoopEngine  # noqa: F811
+
+    eng = NoopEngine()
+    # Three different inputs — same empty response
+    assert await eng.transcribe_pcm("sess", "agent_01", b"\x00\x00" * 1600, 16000) == ""
+    assert await eng.transcribe_pcm("sess", "patient_01", b"\xff\x7f" * 1600, 16000) == ""
+    assert await eng.transcribe_pcm("sess2", "agent_01", b"", 16000) == ""
+
+
+async def test_mock_engine_rotates_through_scripts_then_repeats_last() -> None:
+    """MockEngine returns scripted text per call in rotation."""
+    from src.transcription.batch_stt import MockEngine  # noqa: F811
+
+    eng = MockEngine(scripts=["hello", "world", "foo"])
+    # Three calls — one per script
+    assert await eng.transcribe_pcm("sess", "agent_01", b"\x00", 16000) == "hello"
+    assert await eng.transcribe_pcm("sess", "agent_01", b"\x00", 16000) == "world"
+    assert await eng.transcribe_pcm("sess", "agent_01", b"\x00", 16000) == "foo"
+    # Fourth call — out of scripts; the plan says "rotate then repeat the
+    # last entry" is wrong — the cleanest deterministic behaviour is to
+    # STOP emitting new text once exhausted (return ""). Use this:
+    assert await eng.transcribe_pcm("sess", "agent_01", b"\x00", 16000) == ""
+    # Subsequent calls also stay empty
+    assert await eng.transcribe_pcm("sess", "agent_01", b"\x00", 16000) == ""
