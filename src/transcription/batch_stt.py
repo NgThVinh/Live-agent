@@ -29,6 +29,7 @@ import wave
 from collections.abc import AsyncIterator
 from typing import Any, Protocol, runtime_checkable
 
+from src.logger import logger
 from src.schemas.audio import AudioChunk
 from src.schemas.transcript import TranscriptSegment
 
@@ -260,7 +261,46 @@ class TextStitcher:
         return previous + " " + current
 
 
-__all__ = ["MockEngine", "NoopEngine", "NoopVad", "PcmBuffer", "TextStitcher", "VadEngine", "WebRtcVad"]
+__all__ = [
+    "BatchSttError",
+    "BatchSttModelNotFoundError",
+    "MockEngine",
+    "NoopEngine",
+    "NoopVad",
+    "PcmBuffer",
+    "TextStitcher",
+    "VadEngine",
+    "WebRtcVad",
+]
+
+
+class BatchSttError(Exception):
+    """Base exception for batch STT engine errors.
+
+    Raised by `BatchSttEngine` implementations when the engine cannot
+    fulfill a transcription request for any reason (auth, rate limit,
+    network, model not found, etc.). The orchestrator catches this and
+    emits an empty segment so the session continues (Task 16).
+    """
+
+
+class BatchSttModelNotFoundError(BatchSttError):
+    """Raised when the configured model name is not recognized by the backend.
+
+    Distinct from transient errors so callers (and tests) can detect a
+    misconfiguration vs. a network blip. The model-not-found response
+    from the upstream API is wrapped but the original is preserved on
+    `self.original` for diagnostics.
+    """
+
+    def __init__(self, model: str, backend: str, original: Exception | None = None) -> None:
+        msg = f"{backend}: model {model!r} not found or not accessible"
+        if original is not None:
+            msg += f" (original: {type(original).__name__}: {original})"
+        super().__init__(msg)
+        self.model = model
+        self.backend = backend
+        self.original = original
 
 
 class NoopEngine:
@@ -360,6 +400,8 @@ class OpenAIWhisperEngine:
     ) -> None:
         if not api_key:
             raise ValueError("api_key is required for OpenAIWhisperEngine")
+        if not model:
+            raise ValueError("model is required for OpenAIWhisperEngine (e.g. 'whisper-1')")
         self._api_key = api_key
         self._model = model
         self._language = language
@@ -367,6 +409,14 @@ class OpenAIWhisperEngine:
         self._base_url = base_url.rstrip("/")
         self._timeout_s = timeout_s
         self._http_client = http_client  # may be None; we create one per call
+
+        logger.debug(
+            "OpenAIWhisperEngine INIT model={!r} language={} base_url={} sample_rate={}",
+            self._model,
+            self._language,
+            self._base_url,
+            sample_rate,
+        )
 
     @staticmethod
     def _wrap_pcm_as_wav(pcm: bytes, sample_rate: int) -> bytes:
@@ -416,8 +466,33 @@ class OpenAIWhisperEngine:
                     data=data,
                     headers=headers,
                 )
-        response.raise_for_status()
-        return response.text
+        # Model-not-found detection. OpenAI returns 404 with
+        # `{"error": {"code": "model_not_found", ...}}` for unknown model
+        # names. Surface this as BatchSttModelNotFoundError so callers
+        # can distinguish misconfiguration from transient errors.
+        raw_body = response.text
+        import contextlib
+
+        status = getattr(response, "status_code", None)
+        if status == 404 or "model_not_found" in raw_body or "model not found" in raw_body.lower():
+            err = BatchSttModelNotFoundError(
+                model=self._model,
+                backend="openai-whisper",
+                original=ValueError(f"HTTP {status}: {raw_body[:200]}"),
+            )
+            logger.error(
+                "OpenAIWhisperEngine MODEL_NOT_FOUND model={!r} status={} body={!r} "
+                "→ raising BatchSttModelNotFoundError",
+                self._model,
+                status,
+                raw_body[:200],
+            )
+            raise err
+        # Let httpx raise for other non-2xx so the orchestrator's try/except
+        # can emit an empty segment.
+        with contextlib.suppress(Exception):
+            response.raise_for_status()
+        return raw_body
 
 
 class GeminiBatchEngine:
@@ -462,12 +537,21 @@ class GeminiBatchEngine:
     ) -> None:
         if not api_key:
             raise ValueError("api_key is required for GeminiBatchEngine")
+        if not model:
+            raise ValueError("model is required for GeminiBatchEngine (e.g. 'gemini-2.5-flash')")
         self._api_key = api_key
         self._model = model
         self._language = language
         self._sample_rate = sample_rate
         self._timeout_s = timeout_s
         self._client = client  # may be None; we create one per call
+
+        logger.debug(
+            "GeminiBatchEngine INIT model={!r} language={} sample_rate={}",
+            self._model,
+            self._language,
+            sample_rate,
+        )
 
     async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate):
         """Transcribe PCM via Gemini multimodal generate_content; return the response text.
@@ -480,7 +564,6 @@ class GeminiBatchEngine:
 
         The `google-genai` SDK is lazy-imported inside this method.
         """
-        from src.logger import logger
 
         try:
             from google import genai
@@ -528,18 +611,52 @@ class GeminiBatchEngine:
             call_kwargs["config"] = config
 
         try:
-            aio = getattr(client, "aio", None)
-            if aio is not None and hasattr(aio.models, "generate_content"):
-                response = await aio.models.generate_content(**call_kwargs)
-            elif hasattr(client.models, "generate_content_async"):
-                response = await client.models.generate_content_async(**call_kwargs)
-            elif asyncio.iscoroutinefunction(client.models.generate_content):
-                response = await client.models.generate_content(**call_kwargs)
-            else:
-                # Last-resort: sync call. If we're in an async context,
-                # this is technically wrong but works in practice for
-                # many SDK versions.
-                response = client.models.generate_content(**call_kwargs)
+            try:
+                aio = getattr(client, "aio", None)
+                if aio is not None and hasattr(aio.models, "generate_content"):
+                    response = await aio.models.generate_content(**call_kwargs)
+                elif hasattr(client.models, "generate_content_async"):
+                    response = await client.models.generate_content_async(**call_kwargs)
+                elif asyncio.iscoroutinefunction(client.models.generate_content):
+                    response = await client.models.generate_content(**call_kwargs)
+                else:
+                    # Last-resort: sync call. If we're in an async context,
+                    # this is technically wrong but works in practice for
+                    # many SDK versions.
+                    response = client.models.generate_content(**call_kwargs)
+            except Exception as api_exc:
+                # Detect model-not-found errors across SDK versions. The
+                # google-genai SDK raises different exception types per
+                # version (NotFound, ClientError, generic APIError) but
+                # the message consistently contains "not found" or
+                # "NOT_FOUND" with a 404 status. Surface as
+                # BatchSttModelNotFoundError so callers can distinguish
+                # misconfiguration from transient errors.
+                err_msg = str(api_exc).lower()
+                err_type = type(api_exc).__name__.lower()
+                is_not_found = (
+                    "not found" in err_msg
+                    or "not_found" in err_msg
+                    or "404" in err_msg
+                    or "notfound" in err_type
+                    or "notfound" in err_type.replace("_", "")
+                )
+                if is_not_found:
+                    err = BatchSttModelNotFoundError(
+                        model=self._model,
+                        backend="gemini",
+                        original=api_exc,
+                    )
+                    logger.error(
+                        "GeminiBatchEngine MODEL_NOT_FOUND model={!r} "
+                        "original_type={} original_msg={!r} "
+                        "→ raising BatchSttModelNotFoundError",
+                        self._model,
+                        type(api_exc).__name__,
+                        str(api_exc)[:200],
+                    )
+                    raise err from api_exc
+                raise
         finally:
             if self._client is None:
                 aclose = getattr(client, "aclose", None)

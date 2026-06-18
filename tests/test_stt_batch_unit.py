@@ -905,6 +905,119 @@ async def test_gemini_batch_engine_walks_candidates_when_response_text_empty() -
     assert text == "recovered via candidates"
 
 
+def test_whisper_engine_rejects_empty_model_at_construction() -> None:
+    """OpenAIWhisperEngine must raise ValueError when model is empty/falsy.
+
+    This fails fast at config-load time instead of producing a 404 from
+    the upstream API at the first transcribe call.
+    """
+    import pytest
+
+    from src.transcription.batch_stt import OpenAIWhisperEngine
+
+    with pytest.raises(ValueError, match="model is required"):
+        OpenAIWhisperEngine(api_key="sk-test", model="")
+
+
+def test_gemini_engine_rejects_empty_model_at_construction() -> None:
+    """GeminiBatchEngine must raise ValueError when model is empty/falsy."""
+    import pytest
+
+    from src.transcription.batch_stt import GeminiBatchEngine
+
+    with pytest.raises(ValueError, match="model is required"):
+        GeminiBatchEngine(api_key="gemini-test-key", model="")
+
+
+async def test_whisper_engine_raises_model_not_found_on_404_response() -> None:
+    """When OpenAI returns 404 with model_not_found in the body, the
+    engine raises BatchSttModelNotFoundError (not a generic httpx error)
+    so callers can distinguish misconfiguration from transient errors.
+    """
+    import pytest
+
+    from src.transcription.batch_stt import (
+        BatchSttModelNotFoundError,
+        OpenAIWhisperEngine,
+    )
+
+    class FakeResponse404:
+        status_code = 404
+        text = (
+            '{"error":{"message":"The model `bogus-whisper` does not exist '
+            'or you do not have access to it.","type":"invalid_request_error",'
+            '"param":null,"code":"model_not_found"}}'
+        )
+
+        def __init__(self) -> None:
+            self.headers: dict = {"content-type": "application/json"}
+
+        def raise_for_status(self) -> None:
+            raise RuntimeError("should be short-circuited by model-not-found branch")
+
+    class FakeAsyncClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, *, files, data, headers):
+            return FakeResponse404()
+
+    eng = OpenAIWhisperEngine(api_key="sk-test", model="bogus-whisper", http_client=FakeAsyncClient())
+    pcm = b"\x00\x01" * 8000  # 500 ms of audio at 16 kHz
+    with pytest.raises(BatchSttModelNotFoundError) as exc_info:
+        await eng.transcribe_pcm("sess-w", "agent_01", pcm, 16000)
+    assert exc_info.value.model == "bogus-whisper"
+    assert exc_info.value.backend == "openai-whisper"
+    assert exc_info.value.original is not None
+
+
+async def test_gemini_engine_raises_model_not_found_on_not_found_api_error() -> None:
+    """When the Gemini API raises an exception containing 'not found'
+    (regardless of the exact exception class — NotFound, ClientError,
+    or generic APIError across SDK versions), the engine raises
+    BatchSttModelNotFoundError so callers can distinguish
+    misconfiguration from transient errors.
+    """
+    import pytest
+
+    from src.transcription.batch_stt import (
+        BatchSttModelNotFoundError,
+        GeminiBatchEngine,
+    )
+
+    class FakeNotFoundError(Exception):
+        """A stand-in for whatever the user's google-genai SDK raises."""
+
+    class FakeAioModelsAPI:
+        async def generate_content(self, **kwargs):
+            raise FakeNotFoundError(
+                "404 NOT_FOUND. {'error': {'code': 404, 'message': 'models/gemini-999 is not found...'}}"
+            )
+
+    class FakeAio:
+        def __init__(self) -> None:
+            self.models = FakeAioModelsAPI()
+
+    class FakeClient:
+        def __init__(self) -> None:
+            self.aio = FakeAio()
+
+        async def aclose(self):
+            return None
+
+    eng = GeminiBatchEngine(api_key="gemini-test-key", model="gemini-999", client=FakeClient())
+    pcm = b"\x00\x01" * 8000
+    with pytest.raises(BatchSttModelNotFoundError) as exc_info:
+        await eng.transcribe_pcm("sess-g", "agent_01", pcm, 16000)
+    assert exc_info.value.model == "gemini-999"
+    assert exc_info.value.backend == "gemini"
+    assert exc_info.value.original is not None
+    assert "gemini-999" in str(exc_info.value.original) or "NOT_FOUND" in str(exc_info.value.original)
+
+
 async def test_orchestrator_engine_error_does_not_crash_session_emits_empty_segment() -> None:
     """If the engine raises (e.g., HTTP timeout from Whisper), the orchestrator
     must NOT crash. It emits an empty segment and continues processing the
