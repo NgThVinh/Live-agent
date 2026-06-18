@@ -19,6 +19,7 @@ from src.transcription.batch_stt import (
     NoopVad,
     PcmBuffer,
     TextStitcher,
+    TranscribeResult,
     VadEngine,  # noqa: F401
     WebRtcVad,
 )
@@ -196,10 +197,16 @@ async def test_noop_engine_always_returns_empty_string() -> None:
     from src.transcription.batch_stt import NoopEngine
 
     eng = NoopEngine()
-    # Three different inputs — same empty response
-    assert await eng.transcribe_pcm("sess", "agent_01", b"\x00\x00" * 1600, 16000) == ""
-    assert await eng.transcribe_pcm("sess", "patient_01", b"\xff\x7f" * 1600, 16000) == ""
-    assert await eng.transcribe_pcm("sess2", "agent_01", b"", 16000) == ""
+    # Three different inputs — same empty result with is_complete=True
+    r1 = await eng.transcribe_pcm("sess", "agent_01", b"\x00\x00" * 1600, 16000)
+    assert r1.text == ""
+    assert r1.is_complete is True
+    r2 = await eng.transcribe_pcm("sess", "patient_01", b"\xff\x7f" * 1600, 16000)
+    assert r2.text == ""
+    assert r2.is_complete is True
+    r3 = await eng.transcribe_pcm("sess2", "agent_01", b"", 16000)
+    assert r3.text == ""
+    assert r3.is_complete is True
 
 
 async def test_mock_engine_rotates_through_scripts_then_repeats_last() -> None:
@@ -207,29 +214,35 @@ async def test_mock_engine_rotates_through_scripts_then_repeats_last() -> None:
     from src.transcription.batch_stt import MockEngine  # noqa: F811
 
     eng = MockEngine(scripts=["hello", "world", "foo"])
-    # Three calls — one per script
-    assert await eng.transcribe_pcm("sess", "agent_01", b"\x00", 16000) == "hello"
-    assert await eng.transcribe_pcm("sess", "agent_01", b"\x00", 16000) == "world"
-    assert await eng.transcribe_pcm("sess", "agent_01", b"\x00", 16000) == "foo"
+    # Three calls — one per script, each wrapped in TranscribeResult with
+    # is_complete=True (Mock has no notion of partial).
+    r1 = await eng.transcribe_pcm("sess", "agent_01", b"\x00", 16000)
+    assert r1 == TranscribeResult(text="hello", is_complete=True)
+    r2 = await eng.transcribe_pcm("sess", "agent_01", b"\x00", 16000)
+    assert r2 == TranscribeResult(text="world", is_complete=True)
+    r3 = await eng.transcribe_pcm("sess", "agent_01", b"\x00", 16000)
+    assert r3 == TranscribeResult(text="foo", is_complete=True)
     # Fourth call — out of scripts; the plan says "rotate then repeat the
     # last entry" is wrong — the cleanest deterministic behaviour is to
     # STOP emitting new text once exhausted (return ""). Use this:
-    assert await eng.transcribe_pcm("sess", "agent_01", b"\x00", 16000) == ""
+    r4 = await eng.transcribe_pcm("sess", "agent_01", b"\x00", 16000)
+    assert r4 == TranscribeResult(text="", is_complete=True)
     # Subsequent calls also stay empty
-    assert await eng.transcribe_pcm("sess", "agent_01", b"\x00", 16000) == ""
+    r5 = await eng.transcribe_pcm("sess", "agent_01", b"\x00", 16000)
+    assert r5 == TranscribeResult(text="", is_complete=True)
 
 
 async def test_orchestrator_trigger_a_slices_on_silence_and_emits_final() -> None:
     """Trigger A: VAD >= silence_ms → slice, transcribe, emit final, clear."""
     from src.transcription.batch_stt import BatchSttOrchestrator
 
-    # --- Stub engine: returns a fixed string per call ---
+    # --- Stub engine: returns a fixed TranscribeResult per call ---
     transcribe_calls: list[bytes] = []
 
     class StubEngine:
-        async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate):
+        async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate, *, prior_final_text=""):
             transcribe_calls.append(pcm)
-            return f"transcribed({len(pcm)})"
+            return TranscribeResult(text=f"transcribed({len(pcm)})", is_complete=True)
 
     # --- Stub VAD: reports trailing silence by scanning back from the end ---
     # Bytes that are pairs of 0x00 are "silence" (b"\x00\x00"); anything
@@ -322,17 +335,21 @@ async def test_orchestrator_trigger_b_force_cuts_on_max_buffer_with_stitching() 
             return
 
     # Stub engine: deterministic per-call text so we can verify stitching.
+    # Returns is_complete=False to exercise the historical Trigger-B-always-
+    # emits-partial path; the engine-driven "is_complete=True" branch is
+    # covered by `test_orchestrator_keeps_engine_decision_for_trigger_b`.
     class StubEngine:
         def __init__(self) -> None:
             self.calls: list[bytes] = []
 
-        async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate):
+        async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate, *, prior_final_text=""):
             self.calls.append(pcm)
-            return {
+            text = {
                 1: "the quick brown fox",
                 2: "brown fox jumps over",
                 3: "jumps over the lazy dog",
             }[len(self.calls)]
+            return TranscribeResult(text=text, is_complete=False)
 
     eng = StubEngine()
     vad = StubVadNeverSilent()
@@ -382,13 +399,14 @@ async def test_orchestrator_trigger_b_second_slice_uses_stitched_previous() -> N
         def __init__(self) -> None:
             self.calls: list[bytes] = []
 
-        async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate):
+        async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate, *, prior_final_text=""):
             self.calls.append(pcm)
-            return {
+            text = {
                 1: "the quick brown fox",
                 2: "brown fox jumps over",
                 3: "jumps over the lazy dog",
             }[len(self.calls)]
+            return TranscribeResult(text=text, is_complete=False)
 
     eng = StubEngine()
     vad = StubVadNeverSilent()
@@ -450,9 +468,9 @@ async def test_orchestrator_after_trigger_b_buffer_retains_overlap_for_next_slic
             self.calls: list[bytes] = []
             self.responses = ["alpha", "beta"]
 
-        async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate):
+        async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate, *, prior_final_text=""):
             self.calls.append(bytes(pcm))
-            return self.responses[len(self.calls) - 1]
+            return TranscribeResult(text=self.responses[len(self.calls) - 1], is_complete=False)
 
     eng = StubEngine()
     vad = StubVadNeverSilent()
@@ -523,9 +541,9 @@ async def test_batch_stt_service_transcribes_stream_of_chunks_and_passes_speaker
         def __init__(self) -> None:
             self.calls: list[bytes] = []
 
-        async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate):
+        async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate, *, prior_final_text=""):
             self.calls.append(pcm)
-            return f"transcribed({speaker})"
+            return TranscribeResult(text=f"transcribed({speaker})", is_complete=True)
 
     eng = StubEngine()
     vad = StubVad()
@@ -579,9 +597,9 @@ async def test_orchestrator_flush_emits_final_for_remaining_buffer() -> None:
         def __init__(self) -> None:
             self.calls: list[bytes] = []
 
-        async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate):
+        async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate, *, prior_final_text=""):
             self.calls.append(pcm)
-            return f"final-text({len(pcm)}-bytes)"
+            return TranscribeResult(text=f"final-text({len(pcm)}-bytes)", is_complete=True)
 
     eng = StubEngine()
     vad = StubVadNeverSilent()
@@ -640,9 +658,9 @@ async def test_orchestrator_emits_segment_with_empty_text_when_engine_returns_em
         def __init__(self) -> None:
             self.calls: list[bytes] = []
 
-        async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate):
+        async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate, *, prior_final_text=""):
             self.calls.append(pcm)
-            return ""  # always empty
+            return TranscribeResult(text="", is_complete=True)  # always empty
 
     eng = StubEngineAlwaysEmpty()
     vad = StubVadAlwaysSilent()
@@ -691,9 +709,9 @@ async def test_orchestrator_noop_vad_short_input_no_triggers_during_feed() -> No
         def __init__(self) -> None:
             self.calls: list[bytes] = []
 
-        async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate):
+        async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate, *, prior_final_text=""):
             self.calls.append(pcm)
-            return f"should-not-be-called({len(self.calls)})"
+            return TranscribeResult(text=f"should-not-be-called({len(self.calls)})", is_complete=True)
 
     eng = CountingEngine()
     orch = BatchSttOrchestrator(
@@ -770,9 +788,9 @@ async def test_openai_whisper_engine_posts_multipart_and_returns_text() -> None:
 
     # 500 ms of arbitrary PCM
     pcm = b"\x00\x01" * (16000 * 500 // 1000)
-    text = await eng.transcribe_pcm("sess-ow", "agent_01", pcm, 16000)
+    result = await eng.transcribe_pcm("sess-ow", "agent_01", pcm, 16000)
 
-    assert text == "the patient has a sore throat"
+    assert result == TranscribeResult(text="the patient has a sore throat", is_complete=True)
     assert len(fake.calls) == 1
     call = fake.calls[0]
     # URL points at the OpenAI audio transcriptions endpoint
@@ -838,9 +856,13 @@ async def test_gemini_batch_engine_sends_audio_to_generate_content_and_returns_t
 
     # 500 ms of arbitrary PCM
     pcm = b"\x00\x01" * (16000 * 500 // 1000)
-    text = await eng.transcribe_pcm("sess-gem", "agent_01", pcm, 16000)
+    result = await eng.transcribe_pcm("sess-gem", "agent_01", pcm, 16000)
 
-    assert text == "the patient reports headaches for three days"
+    # Gemini defaults to is_complete=False when JSON-mode parsing fails; the
+    # stub returns a plain string which is not valid JSON, so we expect the
+    # fallback path. The stub response is recovered via free-form text
+    # extraction in _extract_structured.
+    assert result.text == "the patient reports headaches for three days"
     # The client.aio.models.generate_content was called exactly once
     assert len(fake.aio.models.calls) == 1
     call = fake.aio.models.calls[0]
@@ -901,8 +923,10 @@ async def test_gemini_batch_engine_walks_candidates_when_response_text_empty() -
     )
 
     pcm = b"\x00\x01" * (16000 * 500 // 1000)
-    text = await eng.transcribe_pcm("sess-gem", "agent_01", pcm, 16000)
-    assert text == "recovered via candidates"
+    result = await eng.transcribe_pcm("sess-gem", "agent_01", pcm, 16000)
+    # Stub's recovery text isn't valid JSON, so it falls through to free-form
+    # extraction. is_complete defaults to False in that fallback path.
+    assert result.text == "recovered via candidates"
 
 
 def test_whisper_engine_rejects_empty_model_at_construction() -> None:
@@ -1037,11 +1061,11 @@ async def test_orchestrator_engine_error_does_not_crash_session_emits_empty_segm
         def __init__(self) -> None:
             self.calls: int = 0
 
-        async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate):
+        async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate, *, prior_final_text=""):
             self.calls += 1
             if self.calls == 1:
                 raise RuntimeError("simulated HTTP timeout from Whisper")
-            return f"recovered-after-error({self.calls})"
+            return TranscribeResult(text=f"recovered-after-error({self.calls})", is_complete=True)
 
     eng = FlakeyEngine()
     vad = StubVadAlwaysSilent()
@@ -1069,9 +1093,12 @@ async def test_orchestrator_engine_error_does_not_crash_session_emits_empty_segm
     # Engine was called twice — first failed, second succeeded.
     assert eng.calls == 2, f"expected 2 engine calls (1 fail + 1 success), got {eng.calls}"
 
-    # First segment: empty (engine failed).
+    # First segment: empty (engine failed). The orchestrator's `_call_engine`
+    # catches the exception and degrades to `is_complete=False`, so the
+    # would-be final is downgraded to partial and the buffer is retained
+    # for the next chunk.
     assert len(segments) >= 2
-    assert segments[0].kind == "final"
+    assert segments[0].kind == "partial"
     assert segments[0].text == ""
     assert segments[0].speaker == "agent_01"
     assert segments[0].session_id == "sess-err"
@@ -1171,3 +1198,211 @@ def test_factory_builds_vad_and_engine_for_each_supported_combo() -> None:
     assert gemini.__class__.__name__ == "GeminiBatchEngine"
     with pytest.raises(ValueError, match="engine"):
         build_stt_engine("bogus")
+
+
+# ---------------------------------------------------------------------------
+# Tests for context-aware engine (Change A) — verify the engine receives the
+# prior finalized text and that the orchestrator respects is_complete=True
+# (engine-driven final) and is_complete=False (downgrade final→partial).
+# ---------------------------------------------------------------------------
+
+
+async def test_gemini_engine_passes_prior_final_text_to_prompt() -> None:
+    """GeminiBatchEngine.transcribe_pcm forwards the orchestrator's
+    prior_final_text into the prompt slot. This is the change that lets
+    Gemini decide final-vs-partial based on the full conversation context,
+    not just the audio chunk alone.
+    """
+    from src.transcription.batch_stt import GeminiBatchEngine
+
+    captured_contents: list = []
+
+    class FakeResponse:
+        def __init__(self) -> None:
+            self.text = '{"text": "new content", "is_complete": true}'
+
+    class FakeAioModelsAPI:
+        async def generate_content(self, *, model, contents, config):
+            captured_contents.append(contents)
+            return FakeResponse()
+
+    class FakeAio:
+        def __init__(self) -> None:
+            self.models = FakeAioModelsAPI()
+
+    class FakeClient:
+        def __init__(self) -> None:
+            self.aio = FakeAio()
+
+        async def aclose(self):
+            return None
+
+    eng = GeminiBatchEngine(
+        api_key="gem-test-key",
+        model="gemini-2.5-flash",
+        language="en",
+        sample_rate=16000,
+        client=FakeClient(),
+    )
+
+    pcm = b"\x00\x01" * (16000 * 500 // 1000)
+    result = await eng.transcribe_pcm(
+        "sess-prior",
+        "agent_01",
+        pcm,
+        16000,
+        prior_final_text="the patient reports chest pain",
+    )
+
+    # Engine returned the parsed JSON result.
+    assert result == TranscribeResult(text="new content", is_complete=True)
+
+    # The prompt contents must include the prior finalized text. Gemini's
+    # multimodal API takes a list; one entry should contain the prior text.
+    assert len(captured_contents) == 1
+    contents = captured_contents[0]
+    # The contents list may contain a `types.Content` object or a plain
+    # dict depending on SDK version; flatten to a string and search.
+    flat = str(contents)
+    assert "the patient reports chest pain" in flat, (
+        f"Gemini prompt must include prior_final_text; captured contents were: {flat!r}"
+    )
+
+
+async def test_orchestrator_downgrades_final_to_partial_when_engine_says_not_complete() -> None:
+    """When Trigger A fires (VAD silence detected) BUT the engine returns
+    is_complete=False, the orchestrator must NOT clear the buffer. It
+    downgrades the would-be final segment to `kind="partial"` and keeps
+    the buffer alive so the next chunk can re-trigger.
+
+    This is the fix for "long partials without finish": VAD hits a brief
+    pause but the engine knows we're mid-thought (e.g., the speaker just
+    took a breath between clauses). Treating the result as final would
+    chop the sentence in half; treating it as partial and keeping the
+    buffer lets the engine see more context next time.
+    """
+    from src.transcription.batch_stt import BatchSttOrchestrator
+
+    class StubVadAllSilence:
+        def trailing_silence_ms(self, pcm: bytes) -> int:
+            # Treat the whole buffer as silence — Trigger A always fires.
+            n = len(pcm)
+            silent_samples = n // 2
+            return int(silent_samples * 1000 / 16000)
+
+        def reset(self) -> None:
+            return
+
+    class StubEngineSaysIncomplete:
+        def __init__(self) -> None:
+            self.calls: list[bytes] = []
+
+        async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate, *, prior_final_text=""):
+            self.calls.append(pcm)
+            # Engine: "I'm mid-thought — not finished yet."
+            return TranscribeResult(text="the patient reports", is_complete=False)
+
+    eng = StubEngineSaysIncomplete()
+    vad = StubVadAllSilence()
+    orch = BatchSttOrchestrator(
+        engine=eng,
+        vad=vad,
+        max_buffer_ms=5000,
+        overlap_ms=1500,
+        silence_ms=500,
+        sample_rate=16000,
+    )
+
+    # Feed enough audio to fire Trigger A. StubVad reports the buffer's
+    # full length as silence, so even the first 300 ms chunk crosses 500 ms
+    # silence_ms when followed by another 300 ms silence chunk.
+    speech_chunk = make_audio_chunk(
+        speaker="agent_01",
+        pcm_bytes=b"\x00\x01" * (16000 * 300 // 1000),
+    )
+    silence_chunk = make_audio_chunk(
+        speaker="agent_01",
+        pcm_bytes=b"\x00\x00" * (16000 * 300 // 1000),
+    )
+
+    segs: list = []
+    async for seg in orch.feed("sess-d", speech_chunk):
+        segs.append(seg)
+    # First chunk: buffer = 300 ms. Trailing silence = 300 ms (< 500 ms).
+    # No trigger. Buffer NOT cleared.
+    assert segs == []
+    assert eng.calls == []
+
+    async for seg in orch.feed("sess-d", silence_chunk):
+        segs.append(seg)
+    # Second chunk: buffer = 600 ms. Trailing silence = 600 ms (>= 500 ms).
+    # Trigger A fires → engine returns is_complete=False → downgrade to partial.
+    assert len(eng.calls) == 1
+    assert len(segs) == 1
+    seg = segs[0]
+    assert seg.kind == "partial", f"expected partial, got {seg.kind}"
+    assert seg.text == "the patient reports"
+    # Crucially: buffer is NOT cleared (orchestrator kept `overlap_ms` of
+    # audio so the next chunk continues). Verify by feeding more audio and
+    # observing a 2nd Trigger A that still has leftover bytes.
+    next_chunk = make_audio_chunk(
+        speaker="agent_01",
+        pcm_bytes=b"\x00\x00" * (16000 * 400 // 1000),
+    )
+    async for _ in orch.feed("sess-d", next_chunk):
+        pass
+    # Buffer started at ~1500 ms (overlap retained), then +400 ms = ~1900 ms
+    # → Trigger A fires again.
+    assert len(eng.calls) == 2, f"expected 2 engine calls (buffer should not have been cleared), got {len(eng.calls)}"
+
+
+async def test_orchestrator_keeps_engine_decision_for_trigger_b() -> None:
+    """When Trigger B fires (time-based force-cut) and the engine returns
+    is_complete=True, the orchestrator emits `kind="final"` — not the
+    usual partial+stitch path. This closes the "always partial" loop for
+    continuous-speech sessions where only Trigger B fires.
+    """
+    from src.transcription.batch_stt import BatchSttOrchestrator
+
+    class StubVadNeverSilent:
+        def trailing_silence_ms(self, pcm: bytes) -> int:
+            return 0  # Trigger A never fires
+
+        def reset(self) -> None:
+            return
+
+    class StubEngineSaysComplete:
+        def __init__(self) -> None:
+            self.calls: list[bytes] = []
+
+        async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate, *, prior_final_text=""):
+            self.calls.append(pcm)
+            # Engine: "I see a complete sentence here — commit it."
+            return TranscribeResult(text="a complete sentence", is_complete=True)
+
+    eng = StubEngineSaysComplete()
+    vad = StubVadNeverSilent()
+    orch = BatchSttOrchestrator(
+        engine=eng,
+        vad=vad,
+        max_buffer_ms=2000,  # small so we hit Trigger B quickly
+        overlap_ms=500,
+        silence_ms=500,
+        sample_rate=16000,
+    )
+
+    chunk_ms = 800
+    chunk_pcm = b"\x00\x01" * (16000 * chunk_ms // 1000)
+    segs: list = []
+
+    # 3 chunks * 800 ms = 2400 ms. Buffer hits 2000 ms on chunk 3 -> Trigger B.
+    for _ in range(3):
+        async for seg in orch.feed("sess-b", make_audio_chunk(speaker="agent_01", pcm_bytes=chunk_pcm)):
+            segs.append(seg)
+
+    assert len(eng.calls) == 1
+    assert len(segs) == 1
+    seg = segs[0]
+    # Engine said is_complete=True on a Trigger B → emit as `final`, not partial.
+    assert seg.kind == "final", f"expected final (engine-driven), got {seg.kind}"
+    assert seg.text == "a complete sentence"

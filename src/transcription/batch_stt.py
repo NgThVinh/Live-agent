@@ -25,8 +25,10 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import time
 import wave
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 from src.logger import logger
@@ -269,9 +271,31 @@ __all__ = [
     "NoopVad",
     "PcmBuffer",
     "TextStitcher",
+    "TranscribeResult",
     "VadEngine",
     "WebRtcVad",
 ]
+
+
+@dataclass(frozen=True)
+class TranscribeResult:
+    """Result of transcribing a PCM chunk.
+
+    `is_complete` is the engine's judgment that the audio chunk represents
+    a complete utterance (a finished sentence, paragraph, or thought) that
+    the orchestrator can emit as a `kind="final"` segment. When False, the
+    orchestrator should treat the result as mid-utterance and emit
+    `kind="partial"` (or stitch with the prior partial).
+
+    Engines that can't make this judgment (NoopEngine, MockEngine,
+    OpenAIWhisperEngine) should return `is_complete=True` and let the
+    orchestrator's VAD/time-based decision drive the final/partial
+    segmentation. Engines with semantic awareness (GeminiBatchEngine)
+    can return False to override a VAD-triggered final cut.
+    """
+
+    text: str
+    is_complete: bool = False
 
 
 class BatchSttError(Exception):
@@ -314,6 +338,9 @@ class NoopEngine:
     The orchestrator treats an empty response identically to "no
     transcription yet" — it does NOT emit a segment with empty text.
     See Task 12 for the empty-text handling.
+
+    `is_complete=True` because there is no semantic to judge — the
+    orchestrator's VAD/time-based decision drives final/partial.
     """
 
     async def transcribe_pcm(
@@ -322,8 +349,10 @@ class NoopEngine:
         speaker: str,
         pcm: bytes,
         sample_rate: int,
-    ) -> str:
-        return ""
+        *,
+        prior_final_text: str = "",
+    ) -> TranscribeResult:
+        return TranscribeResult(text="", is_complete=True)
 
 
 class MockEngine:
@@ -338,11 +367,25 @@ class MockEngine:
     round-robin. Once the list is exhausted, the engine returns ""
     so the caller can detect the end of scripted content (and the
     orchestrator will not emit empty segments).
+
+    Args:
+        scripts: Round-robin text responses; consumed in order.
+        is_complete: Value to put on each emitted `TranscribeResult`.
+            Default `True` (each script is treated as a complete unit).
+            Set to `False` for tests that want to exercise the
+            orchestrator's "engine says mid-utterance" downgrade path
+            (preserves the historical Trigger-B-always-partial behavior).
     """
 
-    def __init__(self, scripts: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        scripts: list[str] | None = None,
+        *,
+        is_complete: bool = True,
+    ) -> None:
         self._scripts = list(scripts) if scripts else []
         self._index = 0
+        self._is_complete = is_complete
 
     async def transcribe_pcm(
         self,
@@ -350,12 +393,14 @@ class MockEngine:
         speaker: str,
         pcm: bytes,
         sample_rate: int,
-    ) -> str:
+        *,
+        prior_final_text: str = "",
+    ) -> TranscribeResult:
         if self._index >= len(self._scripts):
-            return ""
+            return TranscribeResult(text="", is_complete=self._is_complete)
         text = self._scripts[self._index]
         self._index += 1
-        return text
+        return TranscribeResult(text=text, is_complete=self._is_complete)
 
 
 class OpenAIWhisperEngine:
@@ -434,8 +479,15 @@ class OpenAIWhisperEngine:
             wf.writeframes(pcm)
         return buf.getvalue()
 
-    async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate):
-        """Transcribe PCM via OpenAI Whisper; return the response text."""
+    async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate, *, prior_final_text: str = ""):
+        """Transcribe PCM via OpenAI Whisper; return the response text.
+
+        `prior_final_text` is accepted for Protocol conformance but is not
+        forwarded to the Whisper API (Whisper does not natively consume
+        prior transcript context). `is_complete=True` because Whisper has
+        no notion of partial vs. final — the orchestrator's VAD/time
+        decision drives final/partial segmentation.
+        """
         import httpx
 
         wav_bytes = self._wrap_pcm_as_wav(pcm, sample_rate)
@@ -492,7 +544,7 @@ class OpenAIWhisperEngine:
         # can emit an empty segment.
         with contextlib.suppress(Exception):
             response.raise_for_status()
-        return raw_body
+        return TranscribeResult(text=raw_body, is_complete=True)
 
 
 class GeminiBatchEngine:
@@ -520,10 +572,27 @@ class GeminiBatchEngine:
     """
 
     _PROMPT_TEMPLATE = (
-        "Transcribe the following audio. The audio is in {language}. "
-        "Return only the transcribed text, with no preamble, commentary, "
-        "or quotation marks."
+        "You are transcribing a medical conversation in {language}.\n\n"
+        "The prior finalized text from earlier in this session is:\n"
+        "{prior_context}\n\n"
+        "Listen to the audio chunk below. Your job is to:\n"
+        "  1. Transcribe ONLY the NEW spoken words in this audio chunk. Do "
+        "NOT repeat words from the prior finalized text. If the audio is "
+        "continuation of a thought from the prior text, transcribe only "
+        "the new portion.\n"
+        "  2. Decide whether this audio chunk ends a complete utterance "
+        "(a finished sentence, paragraph, or thought) or is mid-utterance "
+        "that continues into the next chunk.\n\n"
+        "Return JSON exactly in this shape (and nothing else):\n"
+        '{{"text": "<transcription>", "is_complete": true | false}}\n'
+        "Set is_complete=true if the new audio ends a natural utterance "
+        "(period, full sentence, complete thought, speaker clearly "
+        "stopped). Set is_complete=false if it is mid-thought that "
+        "continues."
     )
+
+    _PRIOR_CONTEXT_MAX_CHARS = 1000
+    _PRIOR_FINAL_TOTAL_MAX_CHARS = 4000
 
     def __init__(
         self,
@@ -553,8 +622,17 @@ class GeminiBatchEngine:
             sample_rate,
         )
 
-    async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate):
-        """Transcribe PCM via Gemini multimodal generate_content; return the response text.
+    async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate, *, prior_final_text: str = ""):
+        """Transcribe PCM via Gemini multimodal generate_content; return TranscribeResult.
+
+        The prompt includes `prior_final_text` so Gemini can avoid
+        repeating prior text and can judge whether the new audio completes
+        an utterance. The response is requested as JSON
+        `{"text": str, "is_complete": bool}` via
+        `response_mime_type="application/json"` (with fallbacks for older
+        SDKs). On parse failure, falls back to `is_complete=False` so the
+        orchestrator treats it as mid-utterance (and falls back to its
+        VAD/time-based decision).
 
         Defensive: handles multiple google-genai SDK versions (0.x → 1.x) by
         trying several content shapes and entry points. Each fallback is
@@ -573,7 +651,14 @@ class GeminiBatchEngine:
             raise
 
         wav_bytes = OpenAIWhisperEngine._wrap_pcm_as_wav(pcm, sample_rate)
-        prompt = self._PROMPT_TEMPLATE.format(language=self._language)
+        # Bound the prior context so the prompt doesn't grow unboundedly
+        # in long sessions. Keep the most recent text (it's most relevant
+        # for continuation judgments) and truncate the head.
+        prior_context = self._truncate_prior_context(prior_final_text)
+        prompt = self._PROMPT_TEMPLATE.format(
+            language=self._language,
+            prior_context=prior_context,
+        )
 
         # Build contents in the modern Part shape. Fall back to the dict
         # shape if the user's SDK doesn't have Part.from_bytes (older 0.x).
@@ -593,12 +678,25 @@ class GeminiBatchEngine:
 
         # Build config. Some SDK versions don't accept a config object at
         # all (dict-only); try the typed object first, fall back to None.
+        # Prefer JSON mode so Gemini returns parseable {"text", "is_complete"}.
         config: object
         try:
-            config = types.GenerateContentConfig(temperature=0.0)
+            config = types.GenerateContentConfig(
+                temperature=0.0,
+                response_mime_type="application/json",
+            )
         except AttributeError:
             logger.warning("GeminiBatchEngine: types.GenerateContentConfig unavailable, calling without config")
             config = None
+        except TypeError:
+            # Older SDKs may not support response_mime_type; retry without it.
+            # The prompt's JSON instructions still help Gemini respond in
+            # the right shape, and the parse fallback below handles drift.
+            logger.warning("GeminiBatchEngine: response_mime_type unsupported, retrying without")
+            try:
+                config = types.GenerateContentConfig(temperature=0.0)
+            except AttributeError:
+                config = None
 
         client = self._client if self._client is not None else genai.Client(api_key=self._api_key)
 
@@ -667,25 +765,82 @@ class GeminiBatchEngine:
         # accessor but returns "" (or raises) when the response has no
         # text parts (safety block, audio-only output, etc.). Walk
         # candidates as a fallback.
-        text = self._extract_text(response)
+        result = self._extract_structured(response)
         logger.debug(
-            "GeminiBatchEngine.transcribe_pcm session={} speaker={} bytes={} text={!r}",
+            "GeminiBatchEngine.transcribe_pcm session={} speaker={} bytes={} text={!r} is_complete={}",
             session_id,
             speaker,
             len(wav_bytes),
-            text[:80],
+            result.text[:80],
+            result.is_complete,
         )
-        return text
+        return result
+
+    @staticmethod
+    def _truncate_prior_context(prior_final_text: str) -> str:
+        """Bound the prior context fed to the prompt.
+
+        Returns a string suitable for the `prior_context` slot of the
+        prompt template. If `prior_final_text` is empty, returns
+        `"(no prior text — this is the start of the conversation)"` so
+        Gemini has explicit guidance. Otherwise truncates to the last
+        `_PRIOR_CONTEXT_MAX_CHARS` characters (most-recent text is most
+        useful for continuation judgment).
+        """
+        if not prior_final_text:
+            return "(no prior text — this is the start of the conversation)"
+        if len(prior_final_text) <= GeminiBatchEngine._PRIOR_CONTEXT_MAX_CHARS:
+            return prior_final_text
+        return "...[truncated]... " + prior_final_text[-GeminiBatchEngine._PRIOR_CONTEXT_MAX_CHARS :]
+
+    @staticmethod
+    def _extract_structured(response) -> TranscribeResult:
+        """Extract (text, is_complete) from a Gemini response.
+
+        Tries, in order:
+          1. JSON parse of `response.text` (preferred; relies on
+             response_mime_type="application/json" being honored)
+          2. JSON parse of the concatenated `response.candidates[*].content.parts[*].text`
+          3. JSON parse of `response.output_text`
+          4. Free-form text extraction (treats as not-complete; lets
+             the orchestrator fall back to VAD/time-based segmentation)
+
+        On any JSON parse failure, falls back to step 4 — never raises
+        a parse error to the caller.
+        """
+        candidates: list[str] = []
+        text = getattr(response, "text", None)
+        if isinstance(text, str) and text:
+            candidates.append(text)
+        for cand in getattr(response, "candidates", None) or []:
+            for part in getattr(getattr(cand, "content", None), "parts", None) or []:
+                t = getattr(part, "text", None)
+                if isinstance(t, str) and t:
+                    candidates.append(t)
+        out = getattr(response, "output_text", None)
+        if isinstance(out, str) and out:
+            candidates.append(out)
+
+        for raw in candidates:
+            parsed = _try_parse_json_result(raw)
+            if parsed is not None:
+                return parsed
+
+        # Fallback: no JSON found. Use free-form text and default to
+        # not-complete so the orchestrator's VAD/time logic still applies.
+        plain = ""
+        for raw in candidates:
+            plain = raw
+            break
+        return TranscribeResult(text=plain.strip(), is_complete=False)
 
     @staticmethod
     def _extract_text(response) -> str:
-        """Extract the transcribed text from a Gemini response, robustly.
+        """Extract raw text from a Gemini response, robustly (legacy helper).
 
-        Tries, in order:
-          1. `response.text` (the documented accessor; "" if no text)
-          2. Concatenation of `response.candidates[*].content.parts[*].text`
-          3. `response.output_text` (some SDKs)
-          4. "" (no text found)
+        Kept for backwards compatibility and for callers that only need
+        text without the is_complete signal. Prefer
+        `_extract_structured` for new code.
         """
         text = getattr(response, "text", None)
         if isinstance(text, str) and text:
@@ -699,6 +854,58 @@ class GeminiBatchEngine:
         if isinstance(out, str) and out:
             return out
         return ""
+
+
+def _try_parse_json_result(raw: str) -> TranscribeResult | None:
+    """Try to parse a Gemini response string as `{"text": str, "is_complete": bool}`.
+
+    Returns a `TranscribeResult` on success, `None` on any parse failure.
+    Handles the common drift cases:
+      * Whitespace before/after the JSON
+      * JSON wrapped in ```json ... ``` markdown fences
+      * Extra text before/after the JSON object
+      * `is_complete` provided as `True`/`true`/`"true"`/etc.
+    """
+    import json
+
+    if not raw:
+        return None
+    s = raw.strip()
+    # Strip markdown code fences if present
+    if s.startswith("```"):
+        # Drop the opening fence (with optional language tag) and the
+        # closing fence; keep the body.
+        lines = s.splitlines()
+        # Remove first line (``` or ```json) and last line (```)
+        body_lines = lines[1:]
+        if body_lines and body_lines[-1].strip().startswith("```"):
+            body_lines = body_lines[:-1]
+        s = "\n".join(body_lines).strip()
+    # Try to find a JSON object in the string (in case of leading/trailing prose)
+    if not s.startswith("{"):
+        start = s.find("{")
+        end = s.rfind("}")
+        if start != -1 and end != -1 and end > start:
+            s = s[start : end + 1]
+    try:
+        obj = json.loads(s)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(obj, dict):
+        return None
+    text_val = obj.get("text", "")
+    if not isinstance(text_val, str):
+        return None
+    is_complete_val = obj.get("is_complete", False)
+    if isinstance(is_complete_val, bool):
+        is_complete = is_complete_val
+    elif isinstance(is_complete_val, str):
+        is_complete = is_complete_val.strip().lower() in ("true", "yes", "1")
+    elif isinstance(is_complete_val, (int, float)):
+        is_complete = bool(is_complete_val)
+    else:
+        is_complete = False
+    return TranscribeResult(text=text_val, is_complete=is_complete)
 
 
 def build_vad(name: str, **kwargs) -> VadEngine:
@@ -754,12 +961,17 @@ def build_stt_engine(name: str, **kwargs) -> BatchSttEngine:
 
 @runtime_checkable
 class BatchSttEngine(Protocol):
-    """Pluggable batch STT backend. Accepts a PCM blob, returns text.
+    """Pluggable batch STT backend. Accepts a PCM blob, returns a TranscribeResult.
 
     Implementations may be local stubs (`NoopEngine`, `MockEngine`),
     a vendor SDK (`OpenAIWhisperEngine`), or a multi-modal LLM
     (`GeminiBatchEngine`). The orchestrator only depends on this
     surface — never on a specific engine class.
+
+    Engines that support semantic completeness judgment should set
+    `is_complete=False` when the audio is mid-utterance. The orchestrator
+    uses this to override a VAD-triggered final cut and emit a `partial`
+    segment instead, while keeping the buffer for the next call.
     """
 
     async def transcribe_pcm(
@@ -768,8 +980,17 @@ class BatchSttEngine(Protocol):
         speaker: str,
         pcm: bytes,
         sample_rate: int,
-    ) -> str:
-        """Return the transcribed text for the PCM buffer."""
+        *,
+        prior_final_text: str = "",
+    ) -> TranscribeResult:
+        """Return the transcribed text and an is_complete judgment for the PCM buffer.
+
+        Args:
+            prior_final_text: Concatenated text of all prior finalized segments
+                in this session (capped, oldest-trimmed). Use this to inform
+                the engine that the new audio is a continuation, not a new
+                utterance. Pass `""` for the first call in a session.
+        """
         ...
 
 
@@ -784,17 +1005,28 @@ class BatchSttOrchestrator:
     4. `silence = vad.trailing_silence_ms(buffer.snapshot())`.
     5. Trigger A — `silence >= silence_ms` and `buffer.duration_ms() > 0`:
        * `audio = buffer.snapshot()`
-       * `start_ms = clock_ms - buffer.duration_ms()`; `end_ms = clock_ms`
-       * `buffer.clear()`; `previous_partial_text = ""`
-       * Yield `kind="final"`, `text=await engine.transcribe_pcm(...)`,
-         `speaker=current_speaker`
-    6. Trigger B — `buffer.duration_ms() >= max_buffer_ms` (TODO Task 8):
-       time-based forced overlap with stitching.
+       * `result = await engine.transcribe_pcm(..., prior_final_text=self._prior_final_text)`
+       * If `result.is_complete` (engine confirms a complete utterance):
+         - Clear buffer, reset VAD, clear `_previous_partial_text`
+         - Append `result.text` to `_prior_final_text` (capped, oldest-trimmed)
+         - Yield `kind="final"`
+       * Else (engine says mid-utterance, VAD hit a brief pause):
+         - Yield `kind="partial"` with `result.text`
+         - Do NOT clear the buffer; keep audio for the next call
+         - Update `_previous_partial_text` for Trigger B stitching
+    6. Trigger B — `buffer.duration_ms() >= max_buffer_ms`:
+       * `result = await engine.transcribe_pcm(..., prior_final_text=self._prior_final_text)`
+       * If `result.is_complete`: clear buffer, append to `_prior_final_text`, yield `kind="final"`
+       * Else: stitch with `_previous_partial_text`, retain `overlap_ms`,
+         yield `kind="partial"` with the merged text
 
     Errors from `engine.transcribe_pcm` are caught at this layer
-    (TODO Task 16) and emitted as empty segments so the session
-    continues.
+    (Task 16) and emitted as empty segments so the session continues.
     """
+
+    # Cap on `_prior_final_text` so long sessions don't grow it unbounded.
+    # New text is appended at the tail; once over the cap, the head is trimmed.
+    _PRIOR_FINAL_MAX_CHARS = 4000
 
     def __init__(
         self,
@@ -818,13 +1050,42 @@ class BatchSttOrchestrator:
         self._clock_ms = 0
         self._current_speaker = ""
         self._previous_partial_text = ""
+        # Concatenated text of prior finalized segments, passed to the
+        # engine as context so it can avoid repeating prior text and
+        # judge whether the new audio completes an utterance.
+        self._prior_final_text = ""
+
+    def _append_prior_final(self, text: str) -> None:
+        """Append new finalized text to the rolling prior context (capped)."""
+        if not text:
+            return
+        if self._prior_final_text:
+            self._prior_final_text = (self._prior_final_text + " " + text).strip()
+        else:
+            self._prior_final_text = text.strip()
+        if len(self._prior_final_text) > self._PRIOR_FINAL_MAX_CHARS:
+            self._prior_final_text = self._prior_final_text[-self._PRIOR_FINAL_MAX_CHARS :]
+
+    async def _call_engine(self, session_id: str, audio: bytes) -> TranscribeResult:
+        """Call the engine with prior context; return an empty result on error."""
+        try:
+            return await self._engine.transcribe_pcm(
+                session_id,
+                self._current_speaker,
+                audio,
+                self._sample_rate,
+                prior_final_text=self._prior_final_text,
+            )
+        except Exception:
+            return TranscribeResult(text="", is_complete=False)
 
     async def feed(self, session_id: str, chunk: AudioChunk) -> AsyncIterator[TranscriptSegment]:
         """Process one AudioChunk; yield zero or more TranscriptSegments.
 
         Returns an async generator — callers iterate to drain segments.
-        Trigger A may fire; Trigger B may fire (later tasks).
+        Trigger A may fire; Trigger B may fire.
         """
+        feed_t0 = time.perf_counter()
         # Per-chunk: assume PCM16 mono, sample_rate matches self._sample_rate.
         pcm = base64.b64decode(chunk.audio_b64)
         chunk_ms = int(len(pcm) / (self._sample_rate * 2 / 1000))
@@ -832,51 +1093,128 @@ class BatchSttOrchestrator:
         self._buffer.append(pcm)
         self._current_speaker = chunk.speaker
 
+        # Time the VAD call. The full `buffer.snapshot()` (a bytes() copy
+        # of up to 160 kB) is included in this number — that's the real
+        # cost. The webrtcvad C calls themselves are sub-microsecond.
+        vad_t0 = time.perf_counter()
         silence = self._vad.trailing_silence_ms(self._buffer.snapshot())
+        vad_dt_ms = (time.perf_counter() - vad_t0) * 1000.0
+        logger.debug(
+            "BatchSttOrchestrator.feed session={} seq={} speaker={} vad_dt_ms={:.3f} silence_ms={} buffer_bytes={}",
+            session_id,
+            chunk.seq,
+            self._current_speaker,
+            vad_dt_ms,
+            silence,
+            self._buffer.snapshot().__len__(),
+        )
+
+        emitted_kind: str | None = None
         if silence >= self._silence_ms and self._buffer.duration_ms() > 0:
+            # Trigger A: VAD-detected silence. Engine decides final vs partial.
             audio = self._buffer.snapshot()
             audio_ms = self._buffer.duration_ms()
             start_ms = self._clock_ms - audio_ms
             end_ms = self._clock_ms
-            self._buffer.clear()
-            self._previous_partial_text = ""
-            self._vad.reset()
-            try:
-                text = await self._engine.transcribe_pcm(session_id, self._current_speaker, audio, self._sample_rate)
-            except Exception:
-                text = ""
-            yield TranscriptSegment(
-                session_id=session_id,
-                kind="final",
-                speaker=self._current_speaker,
-                text=text,
-                start_ms=start_ms,
-                end_ms=end_ms,
-                confidence=1.0,
+            eng_t0 = time.perf_counter()
+            result = await self._call_engine(session_id, audio)
+            eng_dt_ms = (time.perf_counter() - eng_t0) * 1000.0
+            logger.debug(
+                "BatchSttOrchestrator.feed TriggerA session={} engine_dt_ms={:.3f} bytes={} text_len={} is_complete={}",
+                session_id,
+                eng_dt_ms,
+                len(audio),
+                len(result.text),
+                result.is_complete,
             )
-            return
+            if result.is_complete:
+                # Engine confirms a complete utterance — commit it as final.
+                self._buffer.clear()
+                self._previous_partial_text = ""
+                self._vad.reset()
+                self._append_prior_final(result.text)
+                emitted_kind = "final"
+                yield TranscriptSegment(
+                    session_id=session_id,
+                    kind="final",
+                    speaker=self._current_speaker,
+                    text=result.text,
+                    start_ms=start_ms,
+                    end_ms=end_ms,
+                    confidence=1.0,
+                )
+            else:
+                # Engine says mid-utterance — emit a partial and keep the buffer.
+                # The VAD hit a brief pause but the model knows we're still
+                # mid-thought (e.g., speaker took a breath mid-sentence).
+                self._buffer.keep_last_ms(self._overlap_ms)
+                merged = TextStitcher.merge(self._previous_partial_text, result.text)
+                self._previous_partial_text = merged
+                emitted_kind = "partial"
+                yield TranscriptSegment(
+                    session_id=session_id,
+                    kind="partial",
+                    speaker=self._current_speaker,
+                    text=merged,
+                    start_ms=start_ms,
+                    end_ms=end_ms,
+                    confidence=1.0,
+                )
         # Trigger B: time-based forced overlap → emit 'partial', retain overlap.
-        if self._buffer.duration_ms() >= self._max_buffer_ms:
+        elif self._buffer.duration_ms() >= self._max_buffer_ms:
             audio = self._buffer.snapshot()
             audio_ms = self._buffer.duration_ms()
             start_ms = self._clock_ms - audio_ms
             end_ms = self._clock_ms
-            try:
-                raw = await self._engine.transcribe_pcm(session_id, self._current_speaker, audio, self._sample_rate)
-            except Exception:
-                raw = ""
-            merged = TextStitcher.merge(self._previous_partial_text, raw)
-            self._buffer.keep_last_ms(self._overlap_ms)
-            self._previous_partial_text = merged
-            yield TranscriptSegment(
-                session_id=session_id,
-                kind="partial",
-                speaker=self._current_speaker,
-                text=merged,
-                start_ms=start_ms,
-                end_ms=end_ms,
-                confidence=1.0,
+            eng_t0 = time.perf_counter()
+            result = await self._call_engine(session_id, audio)
+            eng_dt_ms = (time.perf_counter() - eng_t0) * 1000.0
+            logger.debug(
+                "BatchSttOrchestrator.feed TriggerB session={} engine_dt_ms={:.3f} bytes={} text_len={} is_complete={}",
+                session_id,
+                eng_dt_ms,
+                len(audio),
+                len(result.text),
+                result.is_complete,
             )
+            if result.is_complete:
+                # Engine confirms a complete utterance — commit it as final.
+                self._buffer.clear()
+                self._previous_partial_text = ""
+                self._vad.reset()
+                self._append_prior_final(result.text)
+                emitted_kind = "final"
+                yield TranscriptSegment(
+                    session_id=session_id,
+                    kind="final",
+                    speaker=self._current_speaker,
+                    text=result.text,
+                    start_ms=start_ms,
+                    end_ms=end_ms,
+                    confidence=1.0,
+                )
+            else:
+                # Mid-utterance: stitch with previous partial, retain overlap.
+                merged = TextStitcher.merge(self._previous_partial_text, result.text)
+                self._buffer.keep_last_ms(self._overlap_ms)
+                self._previous_partial_text = merged
+                emitted_kind = "partial"
+                yield TranscriptSegment(
+                    session_id=session_id,
+                    kind="partial",
+                    speaker=self._current_speaker,
+                    text=merged,
+                    start_ms=start_ms,
+                    end_ms=end_ms,
+                    confidence=1.0,
+                )
+        feed_dt_ms = (time.perf_counter() - feed_t0) * 1000.0
+        logger.debug(
+            "BatchSttOrchestrator.feed END session={} total_dt_ms={:.3f} kind={}",
+            session_id,
+            feed_dt_ms,
+            emitted_kind or "none",
+        )
 
     async def flush(self, session_id: str) -> AsyncIterator[TranscriptSegment]:
         """End-of-stream finalizer. Emit one final segment if buffer non-empty.
@@ -895,18 +1233,30 @@ class BatchSttOrchestrator:
         audio_ms = self._buffer.duration_ms()
         start_ms = self._clock_ms - audio_ms
         end_ms = self._clock_ms
+        eng_t0 = time.perf_counter()
+        result = await self._call_engine(session_id, audio)
+        eng_dt_ms = (time.perf_counter() - eng_t0) * 1000.0
+        logger.debug(
+            "BatchSttOrchestrator.flush session={} engine_dt_ms={:.3f} bytes={} text_len={} is_complete={}",
+            session_id,
+            eng_dt_ms,
+            len(audio),
+            len(result.text),
+            result.is_complete,
+        )
+        # Flush always emits "final" — it's end-of-stream, and the orchestrator
+        # has no more chances to ask the engine. If the engine said
+        # is_complete=False, we still emit final (it's the last call) but
+        # do NOT append to prior_final_text (we don't trust it as a complete
+        # utterance; let the next session start clean).
         self._buffer.clear()
         self._previous_partial_text = ""
         self._vad.reset()
-        try:
-            text = await self._engine.transcribe_pcm(session_id, self._current_speaker, audio, self._sample_rate)
-        except Exception:
-            text = ""
         yield TranscriptSegment(
             session_id=session_id,
             kind="final",
             speaker=self._current_speaker,
-            text=text,
+            text=result.text,
             start_ms=start_ms,
             end_ms=end_ms,
             confidence=1.0,

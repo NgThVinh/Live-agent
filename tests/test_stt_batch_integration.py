@@ -44,13 +44,15 @@ async def test_batch_stt_end_to_end_through_broker_with_practitioner_override() 
 
     # 2. Service: NoopVad (Trigger A never fires) + MockEngine (2 scripts).
     # max_buffer_ms=2000 so Trigger B fires after the 3rd 800ms chunk.
+    # `is_complete=False` exercises the historical Trigger-B-always-partial
+    # path so the test still sees TextStitcher.merge's no-overlap concat.
     svc = BatchSttService(
         sample_rate=16000,
         max_buffer_ms=2000,
         overlap_ms=500,
         silence_ms=500,
         vad=NoopVad(),
-        engine=MockEngine(scripts=["hello world", "foo bar baz"]),
+        engine=MockEngine(scripts=["hello world", "foo bar baz"], is_complete=False),
     )
 
     # 3. Role mapper: set per-session practitioner override for `agent_01`.
