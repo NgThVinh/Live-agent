@@ -45,10 +45,47 @@ def build_stt_service() -> SttService:
             sample_rate=settings.stt.GEMINI_SAMPLE_RATE,
             system_instruction=settings.stt.GEMINI_SYSTEM_INSTRUCTION,
         )
-    raise ValueError(
-        f"Unknown STT_BACKEND={backend!r}. Expected 'mock', 'noop', "
-        "'deepgram', or 'gemini'."
-    )
+    if backend == "batch":
+        # Lazy import — the wrapper's `webrtcvad` is only needed when
+        # STT_BATCH_VAD=webrtcvad (not for noop). The engine is imported
+        # inside build_stt_engine so the heavy deps (httpx, google-genai)
+        # stay optional.
+        from src.transcription.batch_stt import (
+            BatchSttService,
+            build_stt_engine,
+            build_vad,
+        )
+
+        vad = build_vad(
+            settings.stt.BATCH_VAD,
+            aggressiveness=settings.stt.BATCH_VAD_AGGRESSIVENESS,
+        )
+        engine_kwargs: dict = {
+            "model": settings.stt.BATCH_MODEL,
+            "language": settings.stt.BATCH_LANGUAGE,
+            "sample_rate": settings.stt.BATCH_SAMPLE_RATE,
+            "timeout_s": settings.stt.BATCH_TIMEOUT_S,
+        }
+        if settings.stt.BATCH_ENGINE == "openai-whisper":
+            engine_kwargs["api_key"] = settings.stt.BATCH_API_KEY
+            engine_kwargs["base_url"] = settings.stt.BATCH_BASE_URL
+        elif settings.stt.BATCH_ENGINE == "gemini":
+            # Prefer the STT-specific key; fall back to the platform
+            # GEMINI_API_KEY so a single GEMINI_API_KEY drives both.
+            engine_kwargs["api_key"] = settings.stt.BATCH_API_KEY or settings.gemini.API_KEY
+        elif settings.stt.BATCH_ENGINE == "mock":
+            scripts_raw = settings.stt.BATCH_MOCK_SCRIPTS
+            engine_kwargs["scripts"] = [s.strip() for s in scripts_raw.split(",") if s.strip()] if scripts_raw else None
+        engine = build_stt_engine(settings.stt.BATCH_ENGINE, **engine_kwargs)
+        return BatchSttService(
+            sample_rate=settings.stt.BATCH_SAMPLE_RATE,
+            max_buffer_ms=settings.stt.BATCH_MAX_BUFFER_MS,
+            overlap_ms=settings.stt.BATCH_OVERLAP_MS,
+            silence_ms=settings.stt.BATCH_SILENCE_MS,
+            vad=vad,
+            engine=engine,
+        )
+    raise ValueError(f"Unknown STT_BACKEND={backend!r}. Expected 'mock', 'noop', 'deepgram', 'gemini', or 'batch'.")
 
 
 def _parse_keywords(raw: str) -> list[str]:
@@ -69,8 +106,8 @@ def _parse_keywords(raw: str) -> list[str]:
 
 
 __all__ = [
-    "SttService",
     "MockSttService",
     "NoopSttService",
+    "SttService",
     "build_stt_service",
 ]

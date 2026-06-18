@@ -23,8 +23,10 @@ See the project plan for the full algorithm spec.
 from __future__ import annotations
 
 import base64
+import io
+import wave
 from collections.abc import AsyncIterator
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from src.schemas.audio import AudioChunk
 from src.schemas.transcript import TranscriptSegment
@@ -315,6 +317,284 @@ class MockEngine:
         return text
 
 
+class OpenAIWhisperEngine:
+    """OpenAI `whisper-1` batch STT engine.
+
+    Wraps raw PCM16 mono bytes in a minimal WAV header and POSTs the
+    resulting blob to OpenAI's `/audio/transcriptions` endpoint as
+    `multipart/form-data` with `model` and `language` form fields.
+
+    The OpenAI Whisper API returns the transcribed text directly when
+    `response_format` is omitted (defaults to `json`, which includes a
+    `text` field; we just read `response.text` which the API returns
+    as a plain string for `text` format — but the default JSON works
+    for the test stub since we control the response).
+
+    Args:
+        api_key: OpenAI API key (required for production).
+        model: Whisper model name. Default `whisper-1`.
+        language: ISO-639-1 code. Default `en`.
+        sample_rate: Hz. Default 16000.
+        base_url: OpenAI base URL. Default `https://api.openai.com/v1`.
+        timeout_s: HTTP timeout. Default 30.0.
+        http_client: Optional `httpx.AsyncClient` for tests. If None,
+            a fresh one is created per call (and closed after).
+
+    Raises:
+        ValueError: if `api_key` is empty (Task 17 will relax this for
+            noop/mock engines; the Whisper-specific validation here
+            stays strict).
+    """
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        model: str = "whisper-1",
+        language: str = "en",
+        sample_rate: int = 16000,
+        base_url: str = "https://api.openai.com/v1",
+        timeout_s: float = 30.0,
+        http_client: Any | None = None,
+    ) -> None:
+        if not api_key:
+            raise ValueError("api_key is required for OpenAIWhisperEngine")
+        self._api_key = api_key
+        self._model = model
+        self._language = language
+        self._sample_rate = sample_rate
+        self._base_url = base_url.rstrip("/")
+        self._timeout_s = timeout_s
+        self._http_client = http_client  # may be None; we create one per call
+
+    @staticmethod
+    def _wrap_pcm_as_wav(pcm: bytes, sample_rate: int) -> bytes:
+        """Wrap raw PCM16 mono bytes in a minimal RIFF/WAVE container.
+
+        OpenAI's audio transcriptions endpoint accepts several formats
+        including raw PCM, but wrapping in WAV is the most portable
+        approach — Whisper handles it natively.
+        """
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)  # mono
+            wf.setsampwidth(2)  # 16-bit
+            wf.setframerate(sample_rate)
+            wf.writeframes(pcm)
+        return buf.getvalue()
+
+    async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate):
+        """Transcribe PCM via OpenAI Whisper; return the response text."""
+        import httpx
+
+        wav_bytes = self._wrap_pcm_as_wav(pcm, sample_rate)
+        url = f"{self._base_url}/audio/transcriptions"
+        headers = {"Authorization": f"Bearer {self._api_key}"}
+        files = {"file": ("audio.wav", wav_bytes, "audio/wav")}
+        # response_format="text" makes OpenAI return the transcription as
+        # a plain text body — otherwise the default "json" wraps it in
+        # {"text": "..."} and `response.text` returns the raw JSON string.
+        data = {
+            "model": self._model,
+            "language": self._language,
+            "response_format": "text",
+        }
+
+        if self._http_client is not None:
+            response = await self._http_client.post(
+                url,
+                files=files,
+                data=data,
+                headers=headers,
+            )
+        else:
+            async with httpx.AsyncClient(timeout=self._timeout_s) as client:
+                response = await client.post(
+                    url,
+                    files=files,
+                    data=data,
+                    headers=headers,
+                )
+        response.raise_for_status()
+        return response.text
+
+
+class GeminiBatchEngine:
+    """Google Gemini multimodal batch STT engine.
+
+    Sends the WAV-wrapped audio as a multimodal input to
+    `client.models.generate_content` with a prompt asking the model
+    to transcribe the audio. The model's text response is returned.
+
+    The `google-genai` SDK is lazy-imported inside `transcribe_pcm` so
+    this module can be imported without the dep when STT_BACKEND is
+    `mock` or `noop`.
+
+    Args:
+        api_key: Google AI API key (required for production).
+        model: Gemini model name. Default `gemini-2.5-flash`.
+        language: ISO-639-1 code. Default `en`.
+        sample_rate: Hz. Default 16000.
+        timeout_s: HTTP timeout. Default 30.0.
+        client: Optional `genai.Client` for tests. If None, one is
+            created per call (and closed after).
+
+    Raises:
+        ValueError: if `api_key` is empty.
+    """
+
+    _PROMPT_TEMPLATE = (
+        "Transcribe the following audio. The audio is in {language}. "
+        "Return only the transcribed text, with no preamble, commentary, "
+        "or quotation marks."
+    )
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        model: str = "gemini-2.5-flash",
+        language: str = "en",
+        sample_rate: int = 16000,
+        timeout_s: float = 30.0,
+        client: Any | None = None,
+    ) -> None:
+        if not api_key:
+            raise ValueError("api_key is required for GeminiBatchEngine")
+        self._api_key = api_key
+        self._model = model
+        self._language = language
+        self._sample_rate = sample_rate
+        self._timeout_s = timeout_s
+        self._client = client  # may be None; we create one per call
+
+    async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate):
+        """Transcribe PCM via Gemini multimodal generate_content; return the response text.
+
+        Notes on the API shape (google-genai SDK >= 1.0):
+          * `response_modalities` is a **Live API** config field. Passing
+            it to `generate_content` is invalid and silently breaks the
+            call. We omit it; the multimodal default already returns
+            text for text+audio inputs.
+          * Contents must be `types.Content` objects with `types.Part`
+            children (text + audio). The legacy `{"inline_data": …}`
+            dict shape is not accepted by the modern SDK.
+          * The async API is `client.aio.models.generate_content`; older
+            SDKs exposed `client.models.generate_content_async`. We try
+            the modern path first and fall back if unavailable.
+        """
+        from google import genai
+        from google.genai import types
+
+        wav_bytes = OpenAIWhisperEngine._wrap_pcm_as_wav(pcm, sample_rate)
+        prompt = self._PROMPT_TEMPLATE.format(language=self._language)
+
+        contents = [
+            types.Content(
+                role="user",
+                parts=[
+                    types.Part(text=prompt),
+                    types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav"),
+                ],
+            ),
+        ]
+        # temperature=0 → deterministic transcription, fewer safety blocks.
+        config = types.GenerateContentConfig(temperature=0.0)
+
+        client = self._client if self._client is not None else genai.Client(api_key=self._api_key)
+
+        try:
+            if hasattr(client, "aio") and hasattr(client.aio.models, "generate_content"):
+                response = await client.aio.models.generate_content(
+                    model=self._model,
+                    contents=contents,
+                    config=config,
+                )
+            elif hasattr(client.models, "generate_content_async"):
+                response = await client.models.generate_content_async(
+                    model=self._model,
+                    contents=contents,
+                    config=config,
+                )
+            else:
+                # Last-resort fallback for very old SDKs (sync call).
+                response = client.models.generate_content(
+                    model=self._model,
+                    contents=contents,
+                    config=config,
+                )
+        finally:
+            if self._client is None:
+                aclose = getattr(client, "aclose", None)
+                if aclose is not None:
+                    await aclose()
+
+        # Robust text extraction. `response.text` is the documented
+        # accessor but returns "" when the response has no text parts
+        # (safety block, audio-only output, etc.). Fall back to walking
+        # the candidates list.
+        text = getattr(response, "text", None)
+        if text:
+            return text
+        for cand in getattr(response, "candidates", None) or []:
+            for part in getattr(getattr(cand, "content", None), "parts", None) or []:
+                t = getattr(part, "text", None)
+                if t:
+                    return t
+        return ""
+
+
+def build_vad(name: str, **kwargs) -> VadEngine:
+    """Build a VadEngine by name.
+
+    Args:
+        name: `webrtcvad` | `noop`
+        kwargs: forwarded to the implementation's __init__
+
+    Returns:
+        A VadEngine instance (never None).
+
+    Raises:
+        ValueError: if `name` is not a recognized VAD backend.
+    """
+    normalized = name.lower().strip()
+    if normalized in ("webrtcvad", "webrtc", "vad"):
+        aggressiveness = kwargs.pop("aggressiveness", 2)
+        return WebRtcVad(aggressiveness=aggressiveness)
+    if normalized in ("noop", "none", "off"):
+        return NoopVad()
+    raise ValueError(f"Unknown VAD backend {name!r}. Expected 'webrtcvad' or 'noop'.")
+
+
+def build_stt_engine(name: str, **kwargs) -> BatchSttEngine:
+    """Build a BatchSttEngine by name.
+
+    Args:
+        name: `openai-whisper` | `gemini` | `noop` | `mock`
+        kwargs: forwarded to the implementation's __init__
+            (e.g., `api_key`, `model`, `scripts`).
+
+    Returns:
+        A BatchSttEngine instance (never None).
+
+    Raises:
+        ValueError: if `name` is not a recognized engine backend.
+    """
+    normalized = name.lower().strip()
+    if normalized in ("openai-whisper", "whisper", "openai"):
+        api_key = kwargs.pop("api_key", "")
+        return OpenAIWhisperEngine(api_key=api_key, **kwargs)
+    if normalized in ("gemini", "google"):
+        api_key = kwargs.pop("api_key", "")
+        return GeminiBatchEngine(api_key=api_key, **kwargs)
+    if normalized in ("noop", "none", "off"):
+        return NoopEngine()
+    if normalized in ("mock", "scripted"):
+        scripts = kwargs.pop("scripts", None)
+        return MockEngine(scripts=scripts)
+    raise ValueError(f"Unknown STT engine backend {name!r}. Expected 'openai-whisper', 'gemini', 'noop', or 'mock'.")
+
+
 @runtime_checkable
 class BatchSttEngine(Protocol):
     """Pluggable batch STT backend. Accepts a PCM blob, returns text.
@@ -444,22 +724,129 @@ class BatchSttOrchestrator:
     async def flush(self, session_id: str) -> AsyncIterator[TranscriptSegment]:
         """End-of-stream finalizer. Emit one final segment if buffer non-empty.
 
-        Stub for Task 7; Task 11 fills in the implementation.
+        Called by `BatchSttService.transcribe` after the input chunk stream
+        is exhausted. If the buffer still holds audio (no silence or
+        time-based cut fired), run the engine on the remaining audio and
+        emit a single `kind="final"` segment with the engine's text.
+
+        Subsequent calls are no-ops (the buffer is cleared).
         """
-        # No-op for now
-        if False:
-            yield None  # pragma: no cover
-        return
+        if self._buffer.duration_ms() == 0:
+            return  # nothing to flush — already empty
+
+        audio = self._buffer.snapshot()
+        audio_ms = self._buffer.duration_ms()
+        start_ms = self._clock_ms - audio_ms
+        end_ms = self._clock_ms
+        self._buffer.clear()
+        self._previous_partial_text = ""
+        self._vad.reset()
+        try:
+            text = await self._engine.transcribe_pcm(session_id, self._current_speaker, audio, self._sample_rate)
+        except Exception:
+            text = ""
+        yield TranscriptSegment(
+            session_id=session_id,
+            kind="final",
+            speaker=self._current_speaker,
+            text=text,
+            start_ms=start_ms,
+            end_ms=end_ms,
+            confidence=1.0,
+        )
+
+
+class BatchSttService:
+    """SttService adapter for the hybrid-chunking batch STT wrapper.
+
+    Composes a VadEngine (decides trailing silence) and a BatchSttEngine
+    (transcribes PCM) into a single `SttService` that consumes an async
+    stream of AudioChunks and yields TranscriptSegments.
+
+    The VAD and engine are injected via `vad=` and `engine=` kwargs so
+    tests and the factory (Task 19) can swap backends without touching
+    this class.
+
+    When `vad=None` or `engine=None`, sensible local defaults are used:
+      * `vad=WebRtcVad(aggressiveness=2)` — production VAD
+      * `engine=NoopEngine()`             — zero-cost baseline
+
+    These defaults make BatchSttService usable without configuration
+    for offline development, but production callers should always pass
+    explicit `vad=` and `engine=` (or use the factory from Task 19).
+    """
+
+    def __init__(
+        self,
+        *,
+        sample_rate: int = 16000,
+        max_buffer_ms: int = 5000,
+        overlap_ms: int = 1500,
+        silence_ms: int = 500,
+        vad: VadEngine | None = None,
+        engine: BatchSttEngine | None = None,
+    ) -> None:
+        if sample_rate != 16000:
+            raise ValueError(f"sample_rate must be 16000 (PCM16 mono constraint), got {sample_rate}")
+        if overlap_ms >= max_buffer_ms:
+            raise ValueError(f"overlap_ms ({overlap_ms}) must be < max_buffer_ms ({max_buffer_ms})")
+        self._sample_rate = sample_rate
+        self._max_buffer_ms = max_buffer_ms
+        self._overlap_ms = overlap_ms
+        self._silence_ms = silence_ms
+        self._vad = vad if vad is not None else WebRtcVad(aggressiveness=2)
+        self._engine = engine if engine is not None else NoopEngine()
+
+    @property
+    def vad(self) -> VadEngine:
+        return self._vad
+
+    @property
+    def engine(self) -> BatchSttEngine:
+        return self._engine
+
+    async def transcribe(
+        self,
+        session_id: str,
+        chunks: AsyncIterator[AudioChunk],
+    ) -> AsyncIterator[TranscriptSegment]:
+        """Consume an async stream of AudioChunks; yield TranscriptSegments.
+
+        Per session, a fresh BatchSttOrchestrator is created (carries the
+        chunking state — buffer, clock, previous_partial_text, current_speaker).
+        Flush at end-of-stream emits any remaining buffered audio as a final
+        segment (Task 11 fills the implementation).
+        """
+        from src.transcription.service import SttService  # noqa: F401  structural typing only
+
+        orch = BatchSttOrchestrator(
+            engine=self._engine,
+            vad=self._vad,
+            max_buffer_ms=self._max_buffer_ms,
+            overlap_ms=self._overlap_ms,
+            silence_ms=self._silence_ms,
+            sample_rate=self._sample_rate,
+        )
+        async for chunk in chunks:
+            async for seg in orch.feed(session_id, chunk):
+                yield seg
+        async for seg in orch.flush(session_id):
+            yield seg
 
 
 __all__ = [
     "BatchSttEngine",
     "BatchSttOrchestrator",
+    "BatchSttService",
+    "GeminiBatchEngine",
     "MockEngine",
     "NoopEngine",
     "NoopVad",
+    "OpenAIWhisperEngine",
     "PcmBuffer",
     "TextStitcher",
     "VadEngine",
     "WebRtcVad",
+    "build_stt_engine",
+    "build_vad",
 ]

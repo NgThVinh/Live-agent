@@ -17,6 +17,9 @@ class SttSettings(BaseSettings):
       * `mock`      — canned clinical dialogue (default; tests + demo UI)
       * `noop`      — drops audio (load tests only)
       * `deepgram`  — real streaming STT against Deepgram Nova-3
+      * `gemini`    — Gemini Live API streaming STT
+      * `batch`     — simulated-streaming wrapper around a batch STT API
+                      (default OpenAI whisper-1) with VAD-driven chunking
 
     All `DEEPGRAM_*` fields are read by `DeepgramSttService`. The `KEYWORDS`
     field is comma-separated (`ECG,troponin,A1c,metformin,hypertension`) and
@@ -49,9 +52,30 @@ class SttSettings(BaseSettings):
     # System instruction nudges the model to act as a passive transcriber
     # (the Live API still emits a model turn, which we ignore).
     GEMINI_SYSTEM_INSTRUCTION: str = (
-        "You are a silent transcription endpoint. Do not respond, do not "
-        "comment. Only listen."
+        "You are a silent transcription endpoint. Do not respond, do not comment. Only listen."
     )
+
+    # ---- Batch (VAD + pluggable STT engine) ----
+    # Used when BACKEND=batch. Wraps a batch STT API (default: OpenAI
+    # whisper-1) in a simulated-streaming loop with a Hybrid Chunking
+    # Algorithm: VAD-driven slicing on >=BATCH_SILENCE_MS of silence
+    # (Trigger A) + time-based forced overlap at BATCH_MAX_BUFFER_MS
+    # (Trigger B). BATCH_VAD selects the VAD impl; BATCH_ENGINE selects
+    # the STT impl. NoopEngine/NoopVad are the no-network defaults for
+    # offline development and unit tests.
+    BATCH_VAD: str = "webrtcvad"  # webrtcvad | noop
+    BATCH_ENGINE: str = "openai-whisper"  # openai-whisper | gemini | noop | mock
+    BATCH_API_KEY: str = ""  # shared by whisper + gemini
+    BATCH_BASE_URL: str = "https://api.openai.com/v1"  # whisper only
+    BATCH_MODEL: str = "whisper-1"  # whisper-1, gemini-2.5-flash
+    BATCH_LANGUAGE: str = "en"
+    BATCH_SAMPLE_RATE: int = 16000
+    BATCH_MAX_BUFFER_MS: int = 5000
+    BATCH_OVERLAP_MS: int = 1500
+    BATCH_SILENCE_MS: int = 500
+    BATCH_VAD_AGGRESSIVENESS: int = 2  # webrtcvad only (0-3)
+    BATCH_TIMEOUT_S: float = 30.0
+    BATCH_MOCK_SCRIPTS: str = ""  # comma-separated scripts for MockEngine
 
 
 class GatekeeperSettings(BaseSettings):
