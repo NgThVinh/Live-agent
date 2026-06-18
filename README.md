@@ -360,7 +360,7 @@ uv run pytest -v        # verbose
 The pipeline test (`tests/test_pipeline.py`) monkey-patches
 `src.agents.build_copilot_agent` so it doesn't hit Gemini. The
 Deepgram unit + integration tests (`tests/test_stt_deepgram_*.py`)
-monkey-patch `websockets.connect` so they never make a network call
+monkey-patch `AsyncDeepgramClient` so they never make a network call
 either — they exercise the protocol-marshalling and end-to-end wiring
 through the real broker and `SttWorker`.
 

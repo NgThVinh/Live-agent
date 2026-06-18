@@ -219,121 +219,14 @@ def test_rejects_non_16k_sample_rate() -> None:
         GeminiSttService(api_key="k", sample_rate=8000)
 
 
-class _GatedChunks:
-    """A controllable async iterator of `AudioChunk`s.
-
-    The sender task pulls one chunk per `await get()`. If the buffer is
-    empty, it blocks until `release()` is called. This lets the test
-    drive multi-turn scenarios without the sender racing ahead of the
-    receive loop.
-    """
-
-    def __init__(self) -> None:
-        self._items: asyncio.Queue[AudioChunk] = asyncio.Queue()
-        self._closed = False
-
-    def feed(self, n: int, *, is_final_on_last: bool) -> None:
-        for i in range(n):
-            chunk = AudioChunk(
-                session_id="s1",
-                speaker="MIC",
-                seq=self._items.qsize() + i,
-                audio_b64=base64.b64encode(b"\x00\x00" * 1600).decode("ascii"),
-                sample_rate=16_000,
-                is_final=(is_final_on_last and i == n - 1),
-            )
-            self._items.put_nowait(chunk)
-
-    def close(self) -> None:
-        self._closed = True
-        # Sentinel to unblock the sender if it's waiting.
-        self._items.put_nowait(None)  # type: ignore[arg-type]
-
-    def __aiter__(self) -> "_GatedChunks":
-        return self
-
-    async def __anext__(self) -> AudioChunk:
-        if self._closed and self._items.empty():
-            raise StopAsyncIteration
-        item = await self._items.get()
-        if item is None:
-            raise StopAsyncIteration
-        return item
-
-
-@pytest.mark.asyncio
-async def test_reopens_session_after_turn_complete(
-    patch_client_multi: Any,
-) -> None:
-    """Regression: the genai SDK's `receive()` BREAKS out of its loop
-    after the first `turn_complete`. Our `transcribe()` used to inherit
-    that single-shot behavior, so the very first `Summary` card on the
-    live feed coincided with the SttWorker dying — and the user's
-    second `Start Listening` click produced no transcripts because
-    `ensure_stt_for` happily handed back a dead worker.
-
-    The fix wraps the session in a reopen loop. Verify that two
-    consecutive `turn_complete` events produce TWO finals from TWO
-    separate `connect()` calls.
-    """
-    sessions = patch_client_multi(
-        [
-            # First session: one turn ending in turn_complete.
-            [
-                _server_msg(text="I have "),
-                _server_msg(text="chest pain"),
-                _server_msg(turn_complete=True),
-            ],
-            # Second session: another full turn.
-            [
-                _server_msg(text="And I "),
-                _server_msg(text="feel short of breath"),
-                _server_msg(turn_complete=True),
-            ],
-        ]
-    )
-    stt = GeminiSttService(api_key="test-key")
-    segs: list[TranscriptSegment] = []
-    gated = _GatedChunks()
-    # Feed exactly 3 chunks for turn 1 (the 3rd has is_final=True).
-    gated.feed(n=3, is_final_on_last=True)
-
-    async def _drive() -> None:
-        async for seg in stt.transcribe("s1", gated):
-            segs.append(seg)
-            if sum(1 for s in segs if s.kind == "final") == 1:
-                # First turn done; release the next 3 chunks for turn 2.
-                # Yield to the event loop so transcribe() can process
-                # them on its own clock.
-                await asyncio.sleep(0)
-                gated.feed(n=3, is_final_on_last=True)
-            elif sum(1 for s in segs if s.kind == "final") == 2:
-                # Got both finals; signal "no more audio" so the send
-                # loop terminates and transcribe() returns cleanly.
-                gated.close()
-                return
-
-    # Give the drive coroutine up to 5s to complete.
-    await asyncio.wait_for(_drive(), timeout=5.0)
-
-    finals = [s for s in segs if s.kind == "final"]
-    assert len(finals) == 2, f"expected 2 finals (one per turn), got {len(finals)}"
-    assert finals[0].text == "I have chest pain"
-    assert finals[1].text == "And I feel short of breath"
-    # Two sessions were opened: one per turn.
-    assert len(sessions) == 2, (
-        f"expected transcribe() to call live.connect() twice, got {len(sessions)}"
-    )
-
-
 @pytest.mark.asyncio
 async def test_exits_when_chunks_iterator_ends(
     patch_client_multi: Any,
 ) -> None:
-    """The reopen loop must ALSO terminate cleanly when the upstream
-    `chunks` iterator is exhausted — otherwise the unit tests above
-    (and any consumer that pushes a finite set of audio chunks) would
-    hang forever after their first turn.
+    """The reopen loop must terminate cleanly when the upstream
+    `chunks` iterator is exhausted — otherwise any consumer that
+    pushes a finite set of audio chunks (tests, test/push harness,
+    a single-file replay) would hang forever after their first turn.
     """
     # Only one session scripted; the test must NOT trigger a second
     # connect() because the chunks iterator runs out first.

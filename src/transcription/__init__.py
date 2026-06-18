@@ -15,8 +15,8 @@ def build_stt_service() -> SttService:
     if backend == "noop":
         return NoopSttService()
     if backend == "deepgram":
-        # Imported lazily so the `websockets` dependency is only required
-        # when Deepgram is actually selected.
+        # Imported lazily so the `deepgram-sdk` dependency is only
+        # required when Deepgram is actually selected.
         from src.transcription.deepgram_stt import DeepgramSttService
 
         keywords = _parse_keywords(settings.stt.DEEPGRAM_KEYWORDS)
@@ -51,15 +51,20 @@ def build_stt_service() -> SttService:
     )
 
 
-def _parse_keywords(raw: str) -> list[tuple[str, int]]:
-    """Parse `"ECG,troponin,A1c"` → `[("ECG", 2), ("troponin", 2), ("A1c", 2)]`."""
+def _parse_keywords(raw: str) -> list[str]:
+    """Parse `"ECG,troponin,A1c"` → `["ECG", "troponin", "A1c"]`.
+
+    Returned as plain strings; the deepgram-sdk picks the right
+    representation (`keyterm` for Nova-3, `keywords=KW:boost` for
+    Nova-2) and applies an appropriate default boost on our behalf.
+    """
     if not raw:
         return []
-    out: list[tuple[str, int]] = []
+    out: list[str] = []
     for piece in raw.split(","):
         piece = piece.strip()
         if piece:
-            out.append((piece, 2))
+            out.append(piece)
     return out
 
 
