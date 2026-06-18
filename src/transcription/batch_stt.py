@@ -22,6 +22,7 @@ See the project plan for the full algorithm spec.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import wave
@@ -471,58 +472,74 @@ class GeminiBatchEngine:
     async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate):
         """Transcribe PCM via Gemini multimodal generate_content; return the response text.
 
-        Notes on the API shape (google-genai SDK >= 1.0):
-          * `response_modalities` is a **Live API** config field. Passing
-            it to `generate_content` is invalid and silently breaks the
-            call. We omit it; the multimodal default already returns
-            text for text+audio inputs.
-          * Contents must be `types.Content` objects with `types.Part`
-            children (text + audio). The legacy `{"inline_data": …}`
-            dict shape is not accepted by the modern SDK.
-          * The async API is `client.aio.models.generate_content`; older
-            SDKs exposed `client.models.generate_content_async`. We try
-            the modern path first and fall back if unavailable.
+        Defensive: handles multiple google-genai SDK versions (0.x → 1.x) by
+        trying several content shapes and entry points. Each fallback is
+        tried in order; the first that works is used. If all fail, an
+        exception is raised and the orchestrator's try/except emits an
+        empty segment (the session continues).
+
+        The `google-genai` SDK is lazy-imported inside this method.
         """
-        from google import genai
-        from google.genai import types
+        from src.logger import logger
+
+        try:
+            from google import genai
+            from google.genai import types
+        except ImportError as e:
+            logger.error("GeminiBatchEngine: google-genai SDK not installed: {}", e)
+            raise
 
         wav_bytes = OpenAIWhisperEngine._wrap_pcm_as_wav(pcm, sample_rate)
         prompt = self._PROMPT_TEMPLATE.format(language=self._language)
 
-        contents = [
-            types.Content(
-                role="user",
-                parts=[
-                    types.Part(text=prompt),
-                    types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav"),
-                ],
-            ),
-        ]
-        # temperature=0 → deterministic transcription, fewer safety blocks.
-        config = types.GenerateContentConfig(temperature=0.0)
+        # Build contents in the modern Part shape. Fall back to the dict
+        # shape if the user's SDK doesn't have Part.from_bytes (older 0.x).
+        contents: list = []
+        try:
+            audio_part = types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav")
+            contents = [
+                types.Content(
+                    role="user",
+                    parts=[types.Part(text=prompt), audio_part],
+                ),
+            ]
+        except AttributeError:
+            # Older SDK: use dict format (Vertex AI legacy shape).
+            logger.warning("GeminiBatchEngine: types.Part.from_bytes unavailable, falling back to dict contents")
+            contents = [prompt, {"inline_data": {"mime_type": "audio/wav", "data": wav_bytes}}]
+
+        # Build config. Some SDK versions don't accept a config object at
+        # all (dict-only); try the typed object first, fall back to None.
+        config: object
+        try:
+            config = types.GenerateContentConfig(temperature=0.0)
+        except AttributeError:
+            logger.warning("GeminiBatchEngine: types.GenerateContentConfig unavailable, calling without config")
+            config = None
 
         client = self._client if self._client is not None else genai.Client(api_key=self._api_key)
 
+        # Try multiple entry points in order. The newest SDK exposes
+        # `client.aio.models.generate_content` as a coroutine; older SDKs
+        # had `client.models.generate_content_async`; the 0.x line has
+        # only the sync `client.models.generate_content`.
+        call_kwargs: dict = {"model": self._model, "contents": contents}
+        if config is not None:
+            call_kwargs["config"] = config
+
         try:
-            if hasattr(client, "aio") and hasattr(client.aio.models, "generate_content"):
-                response = await client.aio.models.generate_content(
-                    model=self._model,
-                    contents=contents,
-                    config=config,
-                )
+            aio = getattr(client, "aio", None)
+            if aio is not None and hasattr(aio.models, "generate_content"):
+                response = await aio.models.generate_content(**call_kwargs)
             elif hasattr(client.models, "generate_content_async"):
-                response = await client.models.generate_content_async(
-                    model=self._model,
-                    contents=contents,
-                    config=config,
-                )
+                response = await client.models.generate_content_async(**call_kwargs)
+            elif asyncio.iscoroutinefunction(client.models.generate_content):
+                response = await client.models.generate_content(**call_kwargs)
             else:
-                # Last-resort fallback for very old SDKs (sync call).
-                response = client.models.generate_content(
-                    model=self._model,
-                    contents=contents,
-                    config=config,
-                )
+                # Last-resort: sync call. If we're in an async context,
+                # this is technically wrong but works in practice for
+                # many SDK versions.
+                response = client.models.generate_content(**call_kwargs)
         finally:
             if self._client is None:
                 aclose = getattr(client, "aclose", None)
@@ -530,17 +547,40 @@ class GeminiBatchEngine:
                     await aclose()
 
         # Robust text extraction. `response.text` is the documented
-        # accessor but returns "" when the response has no text parts
-        # (safety block, audio-only output, etc.). Fall back to walking
-        # the candidates list.
+        # accessor but returns "" (or raises) when the response has no
+        # text parts (safety block, audio-only output, etc.). Walk
+        # candidates as a fallback.
+        text = self._extract_text(response)
+        logger.debug(
+            "GeminiBatchEngine.transcribe_pcm session={} speaker={} bytes={} text={!r}",
+            session_id,
+            speaker,
+            len(wav_bytes),
+            text[:80],
+        )
+        return text
+
+    @staticmethod
+    def _extract_text(response) -> str:
+        """Extract the transcribed text from a Gemini response, robustly.
+
+        Tries, in order:
+          1. `response.text` (the documented accessor; "" if no text)
+          2. Concatenation of `response.candidates[*].content.parts[*].text`
+          3. `response.output_text` (some SDKs)
+          4. "" (no text found)
+        """
         text = getattr(response, "text", None)
-        if text:
+        if isinstance(text, str) and text:
             return text
         for cand in getattr(response, "candidates", None) or []:
             for part in getattr(getattr(cand, "content", None), "parts", None) or []:
                 t = getattr(part, "text", None)
-                if t:
+                if isinstance(t, str) and t:
                     return t
+        out = getattr(response, "output_text", None)
+        if isinstance(out, str) and out:
+            return out
         return ""
 
 
