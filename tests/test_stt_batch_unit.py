@@ -307,3 +307,123 @@ async def test_orchestrator_trigger_a_slices_on_silence_and_emits_final() -> Non
     assert seg.end_ms == 900
     # Confidence defaults to 1.0 (Whisper response_format=text doesn't return segment confidence)
     assert seg.confidence == 1.0
+
+
+async def test_orchestrator_trigger_b_force_cuts_on_max_buffer_with_stitching() -> None:
+    """Trigger B: buffer >= max_buffer_ms without silence → force cut, stitch, partial."""
+    from src.transcription.batch_stt import BatchSttOrchestrator
+
+    # Stub VAD: always reports 0 ms silence → Trigger A never fires.
+    class StubVadNeverSilent:
+        def trailing_silence_ms(self, pcm: bytes) -> int:
+            return 0
+
+        def reset(self) -> None:
+            return
+
+    # Stub engine: deterministic per-call text so we can verify stitching.
+    class StubEngine:
+        def __init__(self) -> None:
+            self.calls: list[bytes] = []
+
+        async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate):
+            self.calls.append(pcm)
+            return {
+                1: "the quick brown fox",
+                2: "brown fox jumps over",
+                3: "jumps over the lazy dog",
+            }[len(self.calls)]
+
+    eng = StubEngine()
+    vad = StubVadNeverSilent()
+    orch = BatchSttOrchestrator(
+        engine=eng,
+        vad=vad,
+        max_buffer_ms=2000,
+        overlap_ms=500,
+        silence_ms=500,
+        sample_rate=16000,
+    )
+
+    # Feed three 800 ms chunks: buffer reaches 2400 ms after the 3rd feed
+    # (Trigger B fires at 2000 ms). Each chunk is 800 ms.
+    chunk_ms = 800
+    chunk_pcm = b"\x00\x01" * (16000 * chunk_ms // 1000)
+    segments: list = []
+
+    for _ in range(3):
+        async for seg in orch.feed("sess-2", make_audio_chunk(speaker="agent_01", pcm_bytes=chunk_pcm)):
+            segments.append(seg)
+
+    # First trigger B fires after the 3rd chunk (buffer = 2400 ms >= 2000 ms).
+    # Engine called once on the 2400 ms buffer, then buffer retains last 500 ms.
+    assert len(eng.calls) == 1
+    assert len(eng.calls[0]) == 16000 * 2 * 2400 // 1000
+    # The emitted segment is kind='partial' with stitched text.
+    assert len(segments) == 1
+    seg = segments[0]
+    assert seg.kind == "partial"
+    assert seg.text == "the quick brown fox"  # first call, previous_partial_text was ""
+    assert seg.speaker == "agent_01"
+
+
+async def test_orchestrator_trigger_b_second_slice_uses_stitched_previous() -> None:
+    """Second Trigger B: previous_partial_text is stitched with the new text."""
+    from src.transcription.batch_stt import BatchSttOrchestrator
+
+    class StubVadNeverSilent:
+        def trailing_silence_ms(self, pcm: bytes) -> int:
+            return 0
+
+        def reset(self) -> None:
+            return
+
+    class StubEngine:
+        def __init__(self) -> None:
+            self.calls: list[bytes] = []
+
+        async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate):
+            self.calls.append(pcm)
+            return {
+                1: "the quick brown fox",
+                2: "brown fox jumps over",
+                3: "jumps over the lazy dog",
+            }[len(self.calls)]
+
+    eng = StubEngine()
+    vad = StubVadNeverSilent()
+    orch = BatchSttOrchestrator(
+        engine=eng,
+        vad=vad,
+        max_buffer_ms=2000,
+        overlap_ms=500,
+        silence_ms=500,
+        sample_rate=16000,
+    )
+
+    chunk_ms = 800
+    chunk_pcm = b"\x00\x01" * (16000 * chunk_ms // 1000)
+    segments: list = []
+    for _ in range(7):  # 7 * 800 = 5600 ms total; multiple Trigger B's
+        async for seg in orch.feed("sess-3", make_audio_chunk(speaker="agent_01", pcm_bytes=chunk_pcm)):
+            segments.append(seg)
+
+    # 3 engine calls — one per Trigger B. The first at 2000 ms, the second at
+    # 2000+500=2500 ms? No: after Trigger B, the buffer is reduced to overlap_ms=500.
+    # So the next Trigger B fires when buffer hits 2000 ms again, which happens
+    # after 1500 ms more of input (500 retained + 1500 new = 2000 ms).
+    # With 5600 ms total / 800 ms per chunk, the first Trigger B fires after
+    # chunk 3 (2400 ms), the second after chunk 5 (500 + 800 + 800 + 800 = 2900 ms? no).
+    # Easiest: assert exactly 3 engine calls and the last text is the stitched result.
+    assert len(eng.calls) == 3
+    # Last segment is kind='partial' with stitched text
+    assert len(segments) >= 2  # at least 2 partial segments
+    final = segments[-1]
+    assert final.kind == "partial"
+    # The 3 engine texts stitched in sequence:
+    #   "the quick brown fox"
+    #   "brown fox jumps over"        (overlap: "brown fox")
+    #   "jumps over the lazy dog"     (overlap: "jumps over")
+    # Final stitched = "the quick brown fox jumps over the lazy dog"
+    assert final.text == "the quick brown fox jumps over the lazy dog"
+    assert final.speaker == "agent_01"

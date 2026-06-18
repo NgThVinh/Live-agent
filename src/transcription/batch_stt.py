@@ -417,7 +417,29 @@ class BatchSttOrchestrator:
                 end_ms=end_ms,
                 confidence=1.0,
             )
-        # Trigger B is intentionally not handled here — Task 8 adds it.
+            return
+        # Trigger B: time-based forced overlap → emit 'partial', retain overlap.
+        if self._buffer.duration_ms() >= self._max_buffer_ms:
+            audio = self._buffer.snapshot()
+            audio_ms = self._buffer.duration_ms()
+            start_ms = self._clock_ms - audio_ms
+            end_ms = self._clock_ms
+            try:
+                raw = await self._engine.transcribe_pcm(session_id, self._current_speaker, audio, self._sample_rate)
+            except Exception:
+                raw = ""
+            merged = TextStitcher.merge(self._previous_partial_text, raw)
+            self._buffer.keep_last_ms(self._overlap_ms)
+            self._previous_partial_text = merged
+            yield TranscriptSegment(
+                session_id=session_id,
+                kind="partial",
+                speaker=self._current_speaker,
+                text=merged,
+                start_ms=start_ms,
+                end_ms=end_ms,
+                confidence=1.0,
+            )
 
     async def flush(self, session_id: str) -> AsyncIterator[TranscriptSegment]:
         """End-of-stream finalizer. Emit one final segment if buffer non-empty.
