@@ -8,7 +8,9 @@ Test naming follows the existing test_stt_* convention in this directory.
 
 from __future__ import annotations
 
-from src.transcription.batch_stt import PcmBuffer
+import pytest
+
+from src.transcription.batch_stt import PcmBuffer, WebRtcVad
 
 
 def test_pcm_buffer_duration_ms_after_appends() -> None:
@@ -52,3 +54,30 @@ def test_keep_last_ms_clamps_to_whole_frames() -> None:
     buf.append(b"\x00\x01" * 1200)  # 75 ms = 2400 bytes
     buf.keep_last_ms(45)
     assert buf.duration_ms() == 30  # one 30 ms frame retained
+
+
+def test_vad_reports_trailing_silence_for_all_silent_buffer() -> None:
+    vad = WebRtcVad(aggressiveness=2, frame_duration_ms=30)
+    # 300 ms of zero PCM (silence)
+    silence = b"\x00\x00" * (16000 * 300 // 1000)
+    assert vad.trailing_silence_ms(silence) == 300
+
+
+def test_vad_reports_zero_for_all_speech_buffer() -> None:
+    vad = WebRtcVad(aggressiveness=2, frame_duration_ms=30)
+    # Loud noise: alternating 0x7FFF / 0x0000 (max amplitude)
+    speech = b"\xff\x7f\x00\x80" * (16000 * 300 // 1000 // 2)
+    assert vad.trailing_silence_ms(speech) == 0
+
+
+def test_vad_reports_only_trailing_silence() -> None:
+    vad = WebRtcVad(aggressiveness=2, frame_duration_ms=30)
+    # 300 ms of speech + 150 ms of silence = 450 ms buffer
+    speech = b"\xff\x7f\x00\x80" * (16000 * 300 // 1000 // 2)
+    silence = b"\x00\x00" * (16000 * 150 // 1000)
+    assert vad.trailing_silence_ms(speech + silence) == 150
+
+
+def test_vad_raises_on_unsupported_frame_duration() -> None:
+    with pytest.raises(ValueError):
+        WebRtcVad(frame_duration_ms=15)  # not 10/20/30

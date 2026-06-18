@@ -94,4 +94,76 @@ class PcmBuffer:
         return bytes(self._data)
 
 
-__all__ = ["PcmBuffer"]
+class WebRtcVad:
+    """Trailing-silence detector backed by the `webrtcvad` C library.
+
+    Reports how many milliseconds of trailing silence a PCM16 mono buffer
+    contains, so the orchestrator can decide when to slice on a natural
+    pause (Trigger A in the hybrid chunking algorithm).
+
+    Args:
+        aggressiveness: 0-3; higher = more aggressive (more frames
+            classified as non-speech). Default 2 matches the Google
+            WebRTC demo.
+        frame_duration_ms: must be 10, 20, or 30 (webrtcvad constraint).
+        sample_rate: must be 8000, 16000, 32000, or 48000 Hz.
+            Default 16000 (matches the rest of the pipeline).
+    """
+
+    _SUPPORTED_FRAME_MS = (10, 20, 30)
+    _SUPPORTED_SAMPLE_RATES = (8000, 16000, 32000, 48000)
+
+    def __init__(
+        self,
+        aggressiveness: int = 2,
+        *,
+        frame_duration_ms: int = 30,
+        sample_rate: int = 16000,
+    ) -> None:
+        if frame_duration_ms not in self._SUPPORTED_FRAME_MS:
+            raise ValueError(f"frame_duration_ms must be one of {self._SUPPORTED_FRAME_MS}, got {frame_duration_ms}")
+        if sample_rate not in self._SUPPORTED_SAMPLE_RATES:
+            raise ValueError(f"sample_rate must be one of {self._SUPPORTED_SAMPLE_RATES}, got {sample_rate}")
+        if not 0 <= aggressiveness <= 3:
+            raise ValueError(f"aggressiveness must be 0-3, got {aggressiveness}")
+        # Lazy import — only required when this class is actually used.
+        import webrtcvad  # type: ignore[import-untyped]
+
+        self._vad = webrtcvad.Vad(aggressiveness)
+        self._frame_duration_ms = frame_duration_ms
+        self._sample_rate = sample_rate
+        self._frame_bytes = sample_rate * 2 * frame_duration_ms // 1000
+
+    def trailing_silence_ms(self, pcm: bytes) -> int:
+        """Return the duration (ms) of silence at the END of `pcm`.
+
+        Walks the buffer in `frame_duration_ms` frames from the back,
+        stopping at the first frame classified as speech. If the buffer
+        is all-silence, returns the buffer's full duration. If the
+        buffer is all-speech, returns 0.
+
+        Buffers whose byte length is not a multiple of the frame size
+        are truncated to a whole-frame boundary before processing.
+        """
+        if not pcm:
+            return 0
+        # Process whole frames only
+        usable = (len(pcm) // self._frame_bytes) * self._frame_bytes
+        if usable == 0:
+            return 0
+        # Walk from the back
+        silence_frames = 0
+        for start in range(usable - self._frame_bytes, -1, -self._frame_bytes):
+            frame = pcm[start : start + self._frame_bytes]
+            if self._vad.is_speech(frame, self._sample_rate):
+                break
+            silence_frames += 1
+        return silence_frames * self._frame_duration_ms
+
+    def reset(self) -> None:
+        """No-op kept for API symmetry with future VAD engines."""
+        # webrtcvad is stateless across calls; nothing to reset.
+        return
+
+
+__all__ = ["PcmBuffer", "WebRtcVad"]
