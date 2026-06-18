@@ -1406,3 +1406,102 @@ async def test_orchestrator_keeps_engine_decision_for_trigger_b() -> None:
     # Engine said is_complete=True on a Trigger B → emit as `final`, not partial.
     assert seg.kind == "final", f"expected final (engine-driven), got {seg.kind}"
     assert seg.text == "a complete sentence"
+
+
+async def test_orchestrator_final_stitches_with_previous_partial() -> None:
+    """When the engine confirms a complete utterance (is_complete=True)
+    after a partial was already emitted, the FINAL segment must stitch
+    with the previous partial so the consumer sees the full sentence —
+    not just the new words the engine returned.
+
+    Regression test for the screenshot case where:
+      partial 1: "kỹ năng về vẽ phân tích dữ liệu đó. Ở thì đang đang"
+      partial 2: "kỹ năng về vẽ phân tích dữ liệu đó. Ở thì đang đang đang nhờ Hằng làm cái hồ sơ làm cái"
+      final:    "làm thằng này làm mất dữ dữ liệu mấy cái phụ lục trên đó"
+
+    The expected FINAL text is the previous partial stitched with the
+    engine's new-words-only response.
+    """
+    from src.transcription.batch_stt import BatchSttOrchestrator
+
+    # Stub VAD: never silent (Trigger A never fires) so we exercise the
+    # Trigger B → final path.
+    class StubVadNeverSilent:
+        def trailing_silence_ms(self, pcm: bytes) -> int:
+            return 0
+
+        def reset(self) -> None:
+            return
+
+    # Stub engine: returns scripted text per call, with the 2nd call
+    # marked is_complete=False (Trigger B → partial + stitch) and the
+    # 3rd call marked is_complete=True (Trigger B → final). The 3rd
+    # call returns ONLY the new words (matches the Gemini prompt's
+    # "transcribe ONLY the NEW spoken words" instruction).
+    class StubEngineNewWordsOnly:
+        def __init__(self) -> None:
+            self.calls: list[bytes] = []
+
+        async def transcribe_pcm(
+            self, session_id, speaker, pcm, sample_rate, *, prior_final_text=""
+        ):
+            self.calls.append(pcm)
+            idx = len(self.calls)
+            if idx == 1:
+                return TranscribeResult(
+                    text="the patient reports chest pain", is_complete=False
+                )
+            if idx == 2:
+                # Mid-utterance — engine still says "more to come", and
+                # returns only the new words added in this Trigger B.
+                return TranscribeResult(text="for three days", is_complete=False)
+            # 3rd call: engine says "complete utterance, here are the
+            # new words" (matches the screenshot's Gemini behavior).
+            return TranscribeResult(
+                text="and shortness of breath", is_complete=True
+            )
+
+    eng = StubEngineNewWordsOnly()
+    vad = StubVadNeverSilent()
+    orch = BatchSttOrchestrator(
+        engine=eng,
+        vad=vad,
+        max_buffer_ms=2000,  # small so we hit Trigger B quickly
+        overlap_ms=500,
+        silence_ms=500,
+        sample_rate=16000,
+    )
+
+    chunk_ms = 800
+    chunk_pcm = b"\x00\x01" * (16000 * chunk_ms // 1000)
+    segs: list = []
+
+    # 9 chunks * 800 ms = 7200 ms. With max_buffer_ms=2000, overlap_ms=500:
+    #   chunk 3 (2400 ms)  → Trigger B #1 (calls 1) → partial, retain 500 ms
+    #   chunk 5 (2900 ms)  → Trigger B #2 (call 2) → partial, retain 500 ms
+    #   chunk 7 (3400 ms)  → Trigger B #3 (call 3) → is_complete=True → FINAL
+    for _ in range(9):
+        async for seg in orch.feed("sess-stitch", make_audio_chunk(speaker="agent_01", pcm_bytes=chunk_pcm)):
+            segs.append(seg)
+
+    assert len(eng.calls) == 3, f"expected 3 Trigger B events, got {len(eng.calls)}"
+    # 3 segments emitted (2 partials + 1 final).
+    assert len(segs) == 3, f"expected 3 segments, got {len(segs)}"
+
+    # First two are partials with stitched text.
+    assert segs[0].kind == "partial"
+    assert segs[0].text == "the patient reports chest pain"
+    assert segs[1].kind == "partial"
+    assert segs[1].text == "the patient reports chest pain for three days"
+
+    # Third is FINAL with the FULL sentence — the previous partial's text
+    # ("...for three days") + the engine's new-words-only response
+    # ("and shortness of breath"), stitched. TextStitcher.merge dedups the
+    # word-level overlap between partial and final.
+    final = segs[2]
+    assert final.kind == "final"
+    # The full sentence stitched from previous_partial + new_words.
+    # The partial ends "for three days" and the final starts "and shortness
+    # of breath" — no overlap, so TextStitcher concats with a space.
+    assert final.text == "the patient reports chest pain for three days and shortness of breath"
+    assert final.speaker == "agent_01"

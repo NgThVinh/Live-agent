@@ -1129,16 +1129,23 @@ class BatchSttOrchestrator:
             )
             if result.is_complete:
                 # Engine confirms a complete utterance — commit it as final.
+                # Stitch with the previous partial so the emitted FINAL
+                # contains the entire utterance, not just the new words
+                # the engine returned. The engine prompt says "transcribe
+                # ONLY the NEW spoken words", so `result.text` is typically
+                # just the tail of the sentence — without stitching the
+                # consumer sees a fragment and the sentence makes no sense.
+                final_text = TextStitcher.merge(self._previous_partial_text, result.text)
                 self._buffer.clear()
                 self._previous_partial_text = ""
                 self._vad.reset()
-                self._append_prior_final(result.text)
+                self._append_prior_final(final_text)
                 emitted_kind = "final"
                 yield TranscriptSegment(
                     session_id=session_id,
                     kind="final",
                     speaker=self._current_speaker,
-                    text=result.text,
+                    text=final_text,
                     start_ms=start_ms,
                     end_ms=end_ms,
                     confidence=1.0,
@@ -1179,16 +1186,23 @@ class BatchSttOrchestrator:
             )
             if result.is_complete:
                 # Engine confirms a complete utterance — commit it as final.
+                # Stitch with the previous partial so the emitted FINAL
+                # contains the entire utterance, not just the new words
+                # the engine returned. The engine prompt says "transcribe
+                # ONLY the NEW spoken words", so `result.text` is typically
+                # just the tail of the sentence — without stitching the
+                # consumer sees a fragment and the sentence makes no sense.
+                final_text = TextStitcher.merge(self._previous_partial_text, result.text)
                 self._buffer.clear()
                 self._previous_partial_text = ""
                 self._vad.reset()
-                self._append_prior_final(result.text)
+                self._append_prior_final(final_text)
                 emitted_kind = "final"
                 yield TranscriptSegment(
                     session_id=session_id,
                     kind="final",
                     speaker=self._current_speaker,
-                    text=result.text,
+                    text=final_text,
                     start_ms=start_ms,
                     end_ms=end_ms,
                     confidence=1.0,
