@@ -116,57 +116,109 @@ class GeminiSttService(SttService):
         # send loop so finals get an approximate time span.
         clock = {"sent_ms": 0, "turn_start_ms": 0}
 
-        async with client.aio.live.connect(
-            model=self.model, config=self._build_config()
-        ) as session:
-            sender_task = asyncio.create_task(
-                self._send_loop(session, chunks, clock)
-            )
+        # The Google genai SDK's `AsyncSession.receive()` is a one-shot
+        # iterator: it yields messages and then BREAKS the loop as soon
+        # as the first `turn_complete` arrives (see
+        # `google/genai/live.py::AsyncSession.receive`). That means the
+        # underlying session is dead after the user's first utterance,
+        # and the `async with` block tears it down. To keep a single
+        # long-lived `transcribe()` call alive across many turns (and
+        # across the user clicking Stop and Start Listening), we wrap
+        # the session in a `while True` loop and reopen a fresh session
+        # whenever the previous one ends — which happens cleanly after
+        # `turn_complete`, and also after any error in the receive loop
+        # (network drop, server-side close, etc).
+        #
+        # Termination: the loop also exits when the `chunks` iterator
+        # is exhausted. We detect that by checking `sender_task.done()`
+        # after the receive loop unwinds. The send loop's only way to
+        # finish is to consume every chunk the caller has, so
+        # `sender_task.done()` is a precise "no more audio will ever
+        # arrive" signal — distinct from "the user just paused" (in
+        # which case the send task is still blocked on the next chunk).
+        turn_idx = 0
+        while True:
+            sender_task: asyncio.Task[None] | None = None
             try:
-                buffer = ""
-                async for message in session.receive():
-                    if self._is_stop_sentinel(message):
-                        continue
-                    sc = message.server_content
-                    if sc is None:
-                        continue
-
-                    it = sc.input_transcription
-                    if it is not None and it.text:
-                        buffer += it.text
-                        yield TranscriptSegment(
-                            session_id=session_id,
-                            speaker="SPEAKER_00",
-                            kind="partial",
-                            text=buffer.strip(),
-                            start_ms=clock["turn_start_ms"],
-                            end_ms=clock["sent_ms"],
-                        )
-
-                    if sc.turn_complete and buffer.strip():
-                        text = buffer.strip()
-                        yield TranscriptSegment(
-                            session_id=session_id,
-                            speaker="SPEAKER_00",
-                            kind="final",
-                            text=text,
-                            start_ms=clock["turn_start_ms"],
-                            end_ms=clock["sent_ms"],
-                            confidence=1.0,
-                        )
-                        logger.debug(
-                            "Gemini STT final session={} text={!r}",
-                            session_id,
-                            text[:60],
-                        )
+                async with client.aio.live.connect(
+                    model=self.model, config=self._build_config()
+                ) as session:
+                    sender_task = asyncio.create_task(
+                        self._send_loop(session, chunks, clock)
+                    )
+                    try:
                         buffer = ""
-                        clock["turn_start_ms"] = clock["sent_ms"]
-            finally:
-                sender_task.cancel()
-                try:
-                    await sender_task
-                except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                    pass
+                        async for message in session.receive():
+                            if self._is_stop_sentinel(message):
+                                continue
+                            sc = message.server_content
+                            if sc is None:
+                                continue
+
+                            it = sc.input_transcription
+                            if it is not None and it.text:
+                                buffer += it.text
+                                yield TranscriptSegment(
+                                    session_id=session_id,
+                                    speaker="SPEAKER_00",
+                                    kind="partial",
+                                    text=buffer.strip(),
+                                    start_ms=clock["turn_start_ms"],
+                                    end_ms=clock["sent_ms"],
+                                )
+
+                            if sc.turn_complete and buffer.strip():
+                                text = buffer.strip()
+                                yield TranscriptSegment(
+                                    session_id=session_id,
+                                    speaker="SPEAKER_00",
+                                    kind="final",
+                                    text=text,
+                                    start_ms=clock["turn_start_ms"],
+                                    end_ms=clock["sent_ms"],
+                                    confidence=1.0,
+                                )
+                                logger.debug(
+                                    "Gemini STT final session={} turn={} text={!r}",
+                                    session_id,
+                                    turn_idx,
+                                    text[:60],
+                                )
+                                buffer = ""
+                                clock["turn_start_ms"] = clock["sent_ms"]
+                                # `receive()` is about to break out of
+                                # its own inner loop; the outer
+                                # `while True` will reopen a fresh
+                                # session below — unless the chunks
+                                # iterator is also exhausted.
+                        # receive() loop exited (after turn_complete, or
+                        # the WS closed). If no more audio is coming
+                        # (test fixtures, or the upstream `chunks`
+                        # generator is done), bail out; otherwise loop
+                        # and reopen the session for the next turn.
+                        if sender_task is not None and sender_task.done():
+                            return
+                    finally:
+                        if sender_task is not None:
+                            sender_task.cancel()
+                            try:
+                                await sender_task
+                            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                                pass
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # The Gemini session died (server-side timeout, network
+                # drop, model-specific issue). Log and immediately
+                # reopen — we want transcribe() to keep going forever
+                # so the user can speak again after pausing.
+                logger.exception(
+                    "Gemini session crashed session={} turn={}, reopening in 0.5s",
+                    session_id,
+                    turn_idx,
+                )
+                await asyncio.sleep(0.5)
+            turn_idx += 1
 
     async def _send_loop(
         self,

@@ -45,13 +45,35 @@ async def test_should_summarize_fires_every_n_turns():
     for _ in range(3):
         await mem.append_transcript(_seg("x"))
     assert mem.should_summarize("s1") is True
-    # Simulate the worker firing the trigger and marking it consumed.
-    mem.mark_summarized("s1")
+    # Atomically claim the trigger the way the context worker does
+    # before publishing, then mark it consumed the way the
+    # summarization worker does on success.
+    assert await mem.try_claim_summarize("s1") is True
+    # While claimed, no further triggers fire.
+    assert mem.should_summarize("s1") is False
+    await mem.mark_summarized("s1")
     # Now should be False until 3 more turns come in.
     assert mem.should_summarize("s1") is False
     for _ in range(3):
         await mem.append_transcript(_seg("x"))
     assert mem.should_summarize("s1") is True
+
+
+@pytest.mark.asyncio
+async def test_summarize_claim_is_single_flight():
+    """While a summarization trigger is in flight, a second
+    `try_claim_summarize` returns False. Releasing it (e.g. after a
+    failed Gemini call) allows the next turn to re-trigger."""
+    mem = MemoryStore(short_term_capacity=10, summarize_every_n_turns=2)
+    for _ in range(2):
+        await mem.append_transcript(_seg("x"))
+    assert mem.should_summarize("s1") is True
+    assert await mem.try_claim_summarize("s1") is True
+    # Re-claim is a no-op (returns False).
+    assert await mem.try_claim_summarize("s1") is False
+    # Failed summarization: release the claim so the next turn retries.
+    await mem.release_summarize("s1")
+    assert await mem.try_claim_summarize("s1") is True
 
 
 @pytest.mark.asyncio

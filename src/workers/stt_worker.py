@@ -89,23 +89,34 @@ class SttWorker(Worker):
         self.name = f"stt:{session_id}"
 
     async def run(self) -> None:
-        async with _audio_chunks_from(self.broker, self.session_id) as chunks:
-            await self._mark_ready()
-            async for seg in self.stt.transcribe(self.session_id, chunks):
-                if self.is_stopping:
-                    break
-                # Attribute the segment to a semantic role. The role
-                # mapper is pure (no I/O) so this is safe on every
-                # segment including partials.
-                seg.speaker_role = self.role_mapper.map_role(
-                    seg.session_id, seg.speaker
-                )
-                await self.broker.publish(topic_transcript(self.session_id), seg)
-                logger.debug(
-                    "STT→transcript session={} kind={} speaker={} role={} text={!r}",
-                    seg.session_id,
-                    seg.kind,
-                    seg.speaker,
-                    seg.speaker_role.value,
-                    seg.text[:60],
-                )
+        logger.info("SttWorker.run ENTER session={}", self.session_id)
+        try:
+            async with _audio_chunks_from(self.broker, self.session_id) as chunks:
+                await self._mark_ready()
+                logger.info("SttWorker ready, starting transcribe session={}", self.session_id)
+                async for seg in self.stt.transcribe(self.session_id, chunks):
+                    if self.is_stopping:
+                        break
+                    # Attribute the segment to a semantic role. The role
+                    # mapper is pure (no I/O) so this is safe on every
+                    # segment including partials.
+                    seg.speaker_role = self.role_mapper.map_role(
+                        seg.session_id, seg.speaker
+                    )
+                    await self.broker.publish(topic_transcript(self.session_id), seg)
+                    logger.debug(
+                        "STT→transcript session={} kind={} speaker={} role={} text={!r}",
+                        seg.session_id,
+                        seg.kind,
+                        seg.speaker,
+                        seg.speaker_role.value,
+                        seg.text[:60],
+                    )
+        except asyncio.CancelledError:
+            logger.info("SttWorker.run CANCELLED session={}", self.session_id)
+            raise
+        except Exception:
+            logger.exception("SttWorker.run EXCEPTION session={}", self.session_id)
+            raise
+        finally:
+            logger.info("SttWorker.run EXIT session={} task_done={}", self.session_id, self._task.done() if self._task else "no-task")

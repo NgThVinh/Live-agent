@@ -68,8 +68,12 @@ class SummarizationWorker(Worker):
                 covers_until_ms=snap.short_term[-1].end_ms,
             )
             await self.memory.write_summary(summary)
-            # Mark only on success — if Gemini 5xx'd, the next turn
-            # re-triggers.
-            self.memory.mark_summarized(session_id)
+            # Mark only on success — clears the in-flight claim and
+            # bumps the watermark so the next batch waits another N
+            # turns. If Gemini 5xx's, we release the claim so the
+            # next final segment can re-trigger (without this, the
+            # cost-amplification bug fires on every turn).
+            await self.memory.mark_summarized(session_id)
         except Exception:
             logger.exception("Summarization failed for session={}", session_id)
+            await self.memory.release_summarize(session_id)

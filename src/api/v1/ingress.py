@@ -32,7 +32,9 @@ async def audio_ingress(websocket: WebSocket, session_id: str) -> None:
     logger.info("Ingress opened session={} client={}", session_id, websocket.client)
 
     # Lazily start the per-session STT worker the first time we see audio.
-    manager.ensure_stt_for(session_id)
+    # `ensure_stt_for` is async and internally awaits the worker's
+    # `wait_ready` event so the first published chunk cannot be lost.
+    await manager.ensure_stt_for(session_id)
     await memory.clear_session(session_id)  # fresh start
 
     try:

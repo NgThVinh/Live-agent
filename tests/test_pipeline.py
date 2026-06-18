@@ -138,7 +138,35 @@ async def test_context_worker_triggers_summarization(monkeypatch):
     await ctx.wait_ready()
     try:
         async with broker.subscribe("context.summarize.*") as sub:
-            for t_idx in range(4):
+            # Threshold is 2. Publish 2 turns, expect 1 trigger, simulate
+            # summarization completion, publish 2 more, expect another.
+            # The single-flight claim prevents re-fire while a Gemini
+            # call is in flight, so we must release it between batches.
+            for batch_idx in range(2):
+                for t in range(2):
+                    t_idx = batch_idx * 2 + t
+                    seg = TranscriptSegment(
+                        session_id="s1",
+                        speaker="patient",
+                        kind="final",
+                        text=f"turn {t_idx}",
+                        start_ms=t_idx * 100,
+                        end_ms=(t_idx + 1) * 100,
+                    )
+                    await broker.publish(topic_transcript("s1"), seg)
+                # The worker fires the trigger once it sees the 2nd turn.
+                msg = await asyncio.wait_for(sub.get(), timeout=2.0)
+                assert msg.session_id == "s1"
+                # Simulate the summarization worker completing the call.
+                # This releases the single-flight claim so the next batch
+                # can fire its own trigger.
+                await memory.mark_summarized("s1")
+            # While a trigger is in flight, no further triggers fire even
+            # if more turns pile up — verify by publishing 2 more and
+            # asserting the trigger does NOT appear.
+            await memory.try_claim_summarize("s1")
+            for t in range(2):
+                t_idx = 4 + t
                 seg = TranscriptSegment(
                     session_id="s1",
                     speaker="patient",
@@ -148,12 +176,9 @@ async def test_context_worker_triggers_summarization(monkeypatch):
                     end_ms=(t_idx + 1) * 100,
                 )
                 await broker.publish(topic_transcript("s1"), seg)
-            # Let the worker drain the queue and publish both triggers
             await asyncio.sleep(0.2)
-            # Threshold is 2, so we expect 2 triggers (at turn counts 2 and 4)
-            for expected_idx in (2, 4):
-                msg = await asyncio.wait_for(sub.get(), timeout=2.0)
-                assert msg.session_id == "s1"
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(sub.get(), timeout=0.3)
     finally:
         await ctx.stop()
         await broker.stop()

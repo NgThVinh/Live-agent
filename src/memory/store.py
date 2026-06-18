@@ -72,6 +72,12 @@ class MemoryStore:
         self._mid: dict[str, list[MidTermSummary]] = defaultdict(list)
         self._turn_counter: dict[str, int] = defaultdict(int)
         self._last_summarized_at: dict[str, int] = defaultdict(int)
+        # Per-session in-flight flag for the summarization trigger.
+        # Prevents the context worker from re-firing the trigger on
+        # every final segment while a previous Gemini call is still
+        # in flight (or stuck retrying) — see `try_claim_summarize` /
+        # `release_summarize` below.
+        self._in_flight_summarize: dict[str, bool] = defaultdict(bool)
         self._long: list[LongTermFact] = list(long_term) if long_term is not None else list(_STATIC_LONG_TERM)
         self._lock = asyncio.Lock()
 
@@ -109,17 +115,49 @@ class MemoryStore:
     def should_summarize(self, session_id: str) -> bool:
         """Returns True if the session has accumulated N new turns since
         the last summarization. Idempotent — calling twice in a row
-        without new turns returns False on the second call."""
+        without new turns returns False on the second call.
+
+        Also returns False while a summarization trigger is already
+        in flight for this session — see `try_claim_summarize`.
+        """
+        if self._in_flight_summarize.get(session_id, False):
+            return False
         count = self._turn_counter[session_id]
         last = self._last_summarized_at[session_id]
         if count == 0 or count == last:
             return False
         return (count - last) >= self._summarize_every
 
-    def mark_summarized(self, session_id: str) -> None:
+    async def try_claim_summarize(self, session_id: str) -> bool:
+        """Atomically mark a summarization trigger as in-flight.
+
+        Returns True if the caller successfully claimed the trigger
+        (no other coroutine holds it), in which case the caller should
+        publish the control message. Returns False if a trigger is
+        already in flight — the caller should skip publishing.
+
+        The flag is cleared on success by `mark_summarized` and on
+        failure by `release_summarize`.
+        """
+        async with self._lock:
+            if self._in_flight_summarize.get(session_id, False):
+                return False
+            self._in_flight_summarize[session_id] = True
+            return True
+
+    async def mark_summarized(self, session_id: str) -> None:
         """Mark that summarization was triggered for the current count.
-        Prevents repeated triggers until more turns come in."""
-        self._last_summarized_at[session_id] = self._turn_counter[session_id]
+        Prevents repeated triggers until more turns come in. Clears
+        the in-flight flag so the next batch can fire."""
+        async with self._lock:
+            self._last_summarized_at[session_id] = self._turn_counter[session_id]
+            self._in_flight_summarize[session_id] = False
+
+    async def release_summarize(self, session_id: str) -> None:
+        """Release the in-flight flag after a failed summarization so
+        the next turn can retry the trigger."""
+        async with self._lock:
+            self._in_flight_summarize[session_id] = False
 
     # -------- reads --------
 
@@ -151,4 +189,5 @@ class MemoryStore:
             self._mid.pop(session_id, None)
             self._turn_counter.pop(session_id, None)
             self._last_summarized_at.pop(session_id, None)
+            self._in_flight_summarize.pop(session_id, None)
         logger.info("Cleared memory for session={}", session_id)

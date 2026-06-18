@@ -62,6 +62,11 @@ class WorkerManager:
         ):
             w.start()
             self._global_workers.append(w)
+        # Block until every global worker has registered its
+        # subscriptions on the broker. Otherwise the first transcript
+        # arriving immediately after lifespan boot can land before the
+        # wildcard subscribers exist and be silently dropped.
+        await asyncio.gather(*(w.wait_ready() for w in self._global_workers))
         self._started = True
         logger.info("WorkerManager started ({} global workers)", len(self._global_workers))
 
@@ -78,13 +83,39 @@ class WorkerManager:
         self._started = False
         logger.info("WorkerManager stopped")
 
-    def ensure_stt_for(self, session_id: str) -> SttWorker:
-        """Idempotently start the per-session STT worker."""
+    async def ensure_stt_for(self, session_id: str) -> SttWorker:
+        """Idempotently start the per-session STT worker and wait until
+        it has registered its subscription on the broker.
+
+        If a previous worker for this session died (its asyncio.Task is
+        done), we evict it and spin up a fresh one — otherwise we'd
+        silently hand the caller a dead task that can never produce
+        transcripts again, and the only sign of trouble would be an
+        empty live feed. This is the second line of defense behind
+        `GeminiSttService.transcribe()`'s own session-reopen loop.
+
+        We also `await wait_ready()` on a freshly created worker so the
+        caller's first `broker.publish(audio_stream.<sid>)` cannot land
+        before the subscription exists (the subscriptions are registered
+        inside `SttWorker.run`, which runs as a separate task).
+        """
         existing = self._stt_workers.get(session_id)
         if existing is not None:
-            return existing
+            alive = existing._task is not None and not existing._task.done()  # noqa: SLF001
+            if alive:
+                logger.debug(
+                    "ensure_stt_for session={} reuse existing worker alive={}",
+                    session_id, alive,
+                )
+                return existing
+            logger.warning(
+                "ensure_stt_for session={} previous worker is DEAD, restarting",
+                session_id,
+            )
+            self._stt_workers.pop(session_id, None)
         worker = SttWorker(self.broker, self.stt, self.role_mapper, session_id)
         worker.start()
         self._stt_workers[session_id] = worker
         logger.info("Started STT worker for session={}", session_id)
+        await worker.wait_ready()
         return worker

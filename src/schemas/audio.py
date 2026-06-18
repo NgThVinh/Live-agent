@@ -28,7 +28,15 @@ class AudioChunk(BaseModel):
         ),
     )
     seq: int = Field(..., ge=0, description="Monotonic sequence number from the source")
-    audio_b64: str = Field(..., description="Base64-encoded raw bytes (e.g. PCM 16k mono)")
+    audio_b64: str = Field(
+        ...,
+        max_length=1_000_000,
+        description=(
+            "Base64-encoded raw bytes (e.g. PCM 16k mono). Capped at "
+            "~1 MB so a malicious or buggy client cannot OOM the server "
+            "by sending a multi-GB WebSocket frame."
+        ),
+    )
     sample_rate: int = Field(16000, description="Hz — for downstream STT engines")
     is_final: bool = Field(False, description="True on the last chunk of a speaker turn")
 

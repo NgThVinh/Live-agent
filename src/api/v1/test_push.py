@@ -52,10 +52,9 @@ async def test_push(request: Request, body: PushRequest) -> PushResponse:
     memory = manager.memory
 
     # Lazily start the per-session STT worker the way the real ingress does.
-    manager.ensure_stt_for(body.session_id)
-    # Wait until the worker has subscribed, otherwise the first chunk is lost.
-    worker = manager._stt_workers[body.session_id]  # noqa: SLF001
-    await worker.wait_ready()
+    # `ensure_stt_for` is async and internally awaits the worker's
+    # `wait_ready` event so the first published chunk cannot be lost.
+    await manager.ensure_stt_for(body.session_id)
 
     seq = 0
     for turn_idx in range(body.turns):

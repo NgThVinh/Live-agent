@@ -40,15 +40,17 @@ class ContextWorker(Worker):
                     continue
                 await self.memory.append_transcript(seg)
                 if self.memory.should_summarize(seg.session_id):
-                    # Publish a control message. We intentionally do NOT
-                    # mark here — the summarization worker marks after
-                    # successfully writing a summary, so a transient Gemini
-                    # failure (5xx, rate limit) gets retried on the next
-                    # turn instead of being silently lost.
-                    await self.broker.publish(
-                        f"context.summarize.{seg.session_id}",
-                        seg,
-                    )
-                    logger.debug(
-                        "Triggered summarization for session={}", seg.session_id
-                    )
+                    # Atomically claim the trigger so a slow/failed
+                    # Gemini call does not cause us to re-fire on
+                    # every subsequent turn (cost amplification). The
+                    # flag is released by the summarization worker on
+                    # success (`mark_summarized`) or failure
+                    # (`release_summarize`).
+                    if await self.memory.try_claim_summarize(seg.session_id):
+                        await self.broker.publish(
+                            f"context.summarize.{seg.session_id}",
+                            seg,
+                        )
+                        logger.debug(
+                            "Triggered summarization for session={}", seg.session_id
+                        )
