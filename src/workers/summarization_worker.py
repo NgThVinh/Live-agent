@@ -74,6 +74,13 @@ class SummarizationWorker(Worker):
             # next final segment can re-trigger (without this, the
             # cost-amplification bug fires on every turn).
             await self.memory.mark_summarized(session_id)
+            # Instrument: emit a per-summary counter + the latest
+            # covered time so the dashboard can show the watermark.
+            self.record_activity(
+                "summaries_emitted",
+                last_summary_chars=len(summary.text),
+                last_covers_until_ms=summary.covers_until_ms,
+            )
         except Exception:
             logger.exception("Summarization failed for session={}", session_id)
             await self.memory.release_summarize(session_id)

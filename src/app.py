@@ -16,6 +16,7 @@ from src.api.v1.ingress import router as ingress_router
 from src.api.v1.routes import router as v1_router
 from src.api.v1.status import router as status_router
 from src.api.v1.test_push import router as test_router
+from src.api.v1.test_upload import router as upload_router
 from src.config import settings
 from src.diarization import build_role_mapper
 from src.logger import logger
@@ -82,6 +83,7 @@ def _register_routes(app: FastAPI) -> None:
     app.include_router(egress_router, prefix="/api/v1")
     app.include_router(status_router, prefix="/api/v1")
     app.include_router(test_router, prefix="/api/v1")
+    app.include_router(upload_router, prefix="/api/v1")
 
     if _STATIC_DIR.exists():
         # Serve the operator console. We mount as a StaticFiles app for

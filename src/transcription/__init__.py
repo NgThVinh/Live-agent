@@ -5,6 +5,7 @@ from __future__ import annotations
 from src.config import settings
 from src.transcription.mock_stt import MockSttService
 from src.transcription.service import NoopSttService, SttService
+from src.transcription.speaker_turn_buffer import SpeakerTurn, SpeakerTurnBuffer
 
 
 def build_stt_service() -> SttService:
@@ -139,6 +140,8 @@ def _parse_keywords(raw: str) -> list[str]:
 __all__ = [
     "MockSttService",
     "NoopSttService",
+    "SpeakerTurn",
+    "SpeakerTurnBuffer",
     "SttService",
     "build_stt_service",
 ]

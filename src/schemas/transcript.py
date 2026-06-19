@@ -16,8 +16,18 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 # What kind of message is this on the transcript channel.
-# `partial`: mid-utterance; consumers should update their UI.
+# `partial`: mid-utterance; the STT pipeline emits these as it streams
+#            intermediate results; the `SpeakerTurnBuffer` consumes them
+#            but never publishes them to the broker.
 # `final`:  end of utterance; durable, used for memory + copilot.
+# `None` / unset: the broker-path contract guarantees every published
+#            segment is the final stitched turn for its
+#            `(session_id, speaker)` window; the `kind` marker is
+#            redundant on the broker and is preserved only as optional
+#            in the schema for backward compat with the buffer's
+#            internal use (discriminating partial vs final input) and
+#            with test code that still emits `kind="partial"` segments
+#            as input to the buffer.
 SegmentKind = Literal["partial", "final"]
 
 
@@ -52,7 +62,15 @@ class TranscriptSegment(BaseModel):
     # The role mapper turns this into a `speaker_role`.
     speaker: str
     speaker_role: SpeakerRole = SpeakerRole.OTHER
-    kind: SegmentKind
+    # `kind` is optional: the broker-path contract (after the
+    # `SpeakerTurnBuffer` refactor) guarantees that every published
+    # `TranscriptSegment` on `topic_transcript.*` is the final stitched
+    # turn for its `(session_id, speaker)` window, so the `kind` marker
+    # is redundant and is left unset. The field is preserved here
+    # only for the buffer's internal use (discriminating partial vs
+    # final input segments from any `SttService`) and for any test code
+    # that still emits `kind="partial"` segments as input to the buffer.
+    kind: SegmentKind | None = None
     text: str
     start_ms: int = Field(..., ge=0, description="Audio start time, ms since session start")
     end_ms: int = Field(..., ge=0, description="Audio end time, ms since session start")

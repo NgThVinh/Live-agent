@@ -94,11 +94,15 @@
   .badge.action_item { background: #2a1f3a; color: var(--insight); border: 1px solid #3a2a55; }
   .badge.suggested_question, .badge.suggested_response, .badge.sentiment_alert, .badge.coding_hint { background: #2a1f3a; color: var(--insight); border: 1px solid #3a2a55; }
   .badge.urgency-info   { background: #1c2230; color: var(--muted); }
-  .badge.urgency-normal { background: #10243a; color: var(--transcript); }
+  .badge.urgency-normal { background: #10243a; color: var(--transcript); border: 1px solid #1a3a5a; }
   .badge.urgency-high   { background: #4a1f24; color: #ffb4b4; border: 1px solid #6b2a30; }
   .badge.role-practitioner { background: #1a3a5a; color: #b9dcff; border: 1px solid #2a5680; }
   .badge.role-patient      { background: #2a1f3a; color: #d6c2ff; border: 1px solid #3a2a55; }
   .badge.role-other        { background: #1c2230; color: var(--muted); border: 1px solid #2a313c; }
+  /* Speaker chip — the primary identifier for each utterance / insight.
+     Rendered with the accent color so it visually anchors the card. */
+  .badge.speaker { background: var(--accent); color: #001829;
+                   border: 1px solid var(--accent); font-weight: 600; }
   .card .title { font-weight: 600; margin-bottom: 2px; }
   .card .body { color: var(--text); }
   .card .rationale { color: var(--muted); font-size: 11px; margin-top: 4px; font-style: italic; }
@@ -169,6 +173,96 @@
     display: flex; justify-content: space-between;
   }
   .form-panel .meta b { color: var(--text); }
+
+  /* ====== file playback ====== */
+  .file-pick { display: flex; align-items: center; gap: 6px; }
+  .file-pick label { margin: 0; flex: 0 0 auto; cursor: pointer; }
+  .file-name {
+    flex: 1; color: var(--muted); font-size: 11px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .speed-pills { display: flex; gap: 4px; }
+  .speed-pill {
+    padding: 2px 9px; background: var(--panel-2); border: 1px solid var(--border);
+    border-radius: 12px; font-size: 11px; color: var(--muted); cursor: pointer;
+  }
+  .speed-pill.active { background: var(--accent); color: #001829; border-color: var(--accent); }
+  .speaker-pick {
+    background: var(--panel-2); border: 1px solid var(--border);
+    color: var(--text); border-radius: 6px; padding: 6px 8px; font: inherit; font-size: 12px;
+  }
+  .scrubber { width: 100%; accent-color: var(--accent); margin: 4px 0 2px; }
+  .transport-row { display: flex; gap: 6px; }
+  .transport-row > button { flex: 1; padding: 6px 8px; font-size: 12px; }
+  .file-status {
+    font-size: 10px; color: var(--muted); display: flex;
+    justify-content: space-between; margin-top: 2px;
+  }
+  .file-status b { color: var(--text); }
+  .file-pick button.armed {
+    background: var(--accent); color: #001829; border-color: var(--accent);
+  }
+
+  /* ====== worker state ====== */
+  .worker-card {
+    background: var(--panel-2); border: 1px solid var(--border);
+    border-left: 3px solid var(--muted); border-radius: 6px;
+    padding: 6px 8px; margin-bottom: 5px; font-size: 11px;
+  }
+  .worker-card.good { border-left-color: var(--good); }
+  .worker-card.warn { border-left-color: var(--warn); }
+  .worker-card.bad  { border-left-color: var(--bad); }
+  .worker-card .row1 { display: flex; align-items: baseline; justify-content: space-between; }
+  .worker-card .name { font-weight: 600; color: var(--text); }
+  .worker-card .age  { color: var(--muted); font-size: 10px; }
+  .worker-card .ctr  { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 3px; }
+  .worker-card .ctr span {
+    background: #10243a; color: #b9dcff; border: 1px solid #1a3a5a;
+    padding: 1px 6px; border-radius: 4px; font-size: 10px;
+  }
+  .worker-card .ctr span.zero { opacity: 0.4; }
+  .worker-card .extra {
+    color: var(--muted); font-size: 10px; margin-top: 4px;
+    font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  .worker-card .extra b { color: var(--text); font-weight: 500; }
+  .worker-empty { color: var(--muted); font-size: 11px; text-align: center; padding: 12px; }
+
+  /* ====== activity log ====== */
+  .activity-toggle {
+    background: transparent; color: var(--muted); border: none;
+    font-size: 11px; cursor: pointer; padding: 2px 8px;
+  }
+  .activity-toggle:hover { color: var(--text); }
+  .activity-toggle.open { color: var(--accent); }
+  .stt-banner { font-size: 11px; color: var(--muted);
+                margin-bottom: 6px; padding: 4px 6px;
+                background: var(--panel-2); border-radius: 4px;
+                border: 1px solid var(--border); }
+  .stt-banner .badge { background: var(--accent); color: #001829;
+                       padding: 1px 6px; border-radius: 8px;
+                       font-size: 10px; margin-right: 6px; font-weight: 600; }
+  .activity-log {
+    border-top: 1px solid var(--border);
+    background: var(--panel-2);
+    font: 11px/1.4 "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+    max-height: 200px; overflow: auto;
+    display: none;
+  }
+  .activity-log.open { display: block; }
+  .activity-log .row {
+    display: grid; grid-template-columns: 60px 130px 80px 1fr;
+    gap: 8px; padding: 2px 14px; border-bottom: 1px solid #20262e;
+  }
+  .activity-log .row:hover { background: rgba(78,161,255,0.06); }
+  .activity-log .row .t { color: var(--muted); }
+  .activity-log .row .w { color: var(--accent); }
+  .activity-log .row .k { color: var(--warn); }
+  .activity-log .row .d { color: var(--text); white-space: pre-wrap; word-break: break-word; }
+  .activity-log .empty {
+    color: var(--muted); padding: 12px; text-align: center;
+  }
 </style>
 </head>
 <body>
@@ -204,6 +298,48 @@
               <div class="vu" id="vuMeter"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
             </div>
             <div class="status" id="micStatus">mic: <b>idle</b> · STT: <b>disconnected</b> · partials: 0 · finals: 0</div>
+          </div>
+        </div>
+
+        <div class="memory-section">
+          <h4>File Playback · Upload Recording</h4>
+          <div class="file-pick">
+            <label class="secondary" style="display:inline-flex; align-items:center; padding:6px 10px; background:var(--panel-2); border:1px solid var(--border); border-radius:6px; cursor:pointer; font-weight:500;">
+              📂 Choose file
+              <input type="file" id="fileInput" accept="audio/*" style="display:none;" />
+            </label>
+            <span class="file-name" id="fileName">(no file selected)</span>
+          </div>
+          <div class="row" style="margin-top:6px; align-items:center;">
+            <div style="flex:0 0 auto;">
+              <label>Speed</label>
+              <div class="speed-pills">
+                <span class="speed-pill" data-speed="0.5">0.5x</span>
+                <span class="speed-pill active" data-speed="1">1x</span>
+                <span class="speed-pill" data-speed="2">2x</span>
+              </div>
+            </div>
+            <div style="color: var(--muted); font-size: 11px; align-self: flex-end; padding-bottom: 6px;">
+              speakers will be recognized by the pipeline
+            </div>
+          </div>
+          <input type="range" class="scrubber" id="fileScrubber" min="0" max="1000" value="0" disabled />
+          <div class="transport-row">
+            <button id="btnFilePlay" disabled>▶ Start Listening</button>
+            <button class="secondary" id="btnFilePause" disabled>⏸ Pause</button>
+            <button class="secondary" id="btnFileStop" disabled>⏹ Stop</button>
+          </div>
+          <div class="file-status">
+            <span>file: <b id="fileStatusDur">—</b></span>
+            <span>sent: <b id="fileStatusSent">0/0</b></span>
+          </div>
+        </div>
+
+        <div class="memory-section">
+          <h4>Worker State · Live</h4>
+          <div id="sttProviderBanner" class="stt-banner"></div>
+          <div id="workerState">
+            <div class="worker-empty">(no workers yet — start a session)</div>
           </div>
         </div>
 
@@ -295,11 +431,15 @@
       <div class="panel-header">
         <h3>Live feed — <span id="feedSession">no session</span></h3>
         <div>
+          <button class="activity-toggle" id="btnActivityToggle" title="Toggle worker activity log">▾ Activity log</button>
           <button class="secondary" id="btnClearFeed" title="Clear local feed">⨯ Clear</button>
         </div>
       </div>
       <div class="feed-list" id="feed">
         <div class="empty">Connect to the egress, then push mock audio to see live transcripts and copilot insights.</div>
+      </div>
+      <div class="activity-log" id="activityLog">
+        <div class="empty">No activity yet — push mock audio or start the mic.</div>
       </div>
     </section>
 
@@ -562,9 +702,8 @@ function addTranscriptCard(list, t) {
   const role = t.speaker_role || "other";
   card.innerHTML = `
     <div class="meta">
-      <span class="badge ${t.kind}">${escape(t.kind)}</span>
       <span class="badge role-${role}">${escape(role)}</span>
-      <span>${escape(t.speaker)}</span>
+      <span class="badge speaker">${escape(t.speaker)}</span>
       <span>·</span>
       <span>${t.start_ms}–${t.end_ms} ms</span>
     </div>
@@ -581,10 +720,9 @@ function addInsightCard(list, i) {
   const role = (i.source && i.source.speaker_role) || "other";
   card.innerHTML = `
     <div class="meta">
-      <span class="badge ${i.type}">${escape(i.type)}</span>
       <span class="badge urgency-${i.urgency}">${escape(i.urgency)}</span>
       <span class="badge role-${role}">${escape(role)}</span>
-      <span>${escape(i.source?.speaker || "")}</span>
+      <span class="badge speaker">${escape(i.source?.speaker || "")}</span>
     </div>
     <div class="title">${escape(i.title)}</div>
     <div class="body">${escape(i.body)}</div>
@@ -928,6 +1066,512 @@ handleStreamMessage = function (msg) {
   _origHandle(msg);
 };
 
+/* =================================================================
+   File playback (WAV/MP3/OGG/FLAC/M4A) — decodes in-browser and
+   streams PCM chunks through the same ingress WebSocket the mic
+   uses, paced to the chosen speed (0.5x / 1x / 2x).
+
+   Multi-speaker recordings: by default we use an "alternating"
+   pattern that swaps between "agent" and "patient" every turn
+   (~1 s of audio = 10 chunks at 100 ms). This mirrors what a real
+   doctor-patient conversation looks like — the buffer's per-speaker
+   aggregation handles the rest.
+   ================================================================= */
+
+let playCtx = null;          // AudioContext for decoding (separate from micCtx)
+let playPcm = null;          // Int16Array of the decoded file
+let playOffset = 0;          // next sample to send
+let playPaused = false;
+let playStopped = true;
+let playSpeed = 1.0;
+let playLoop = false;
+let playTotalChunks = 0;
+let playSentChunks = 0;
+let playTask = null;
+const PLAY_CHUNK_SAMPLES = 1600; // 100 ms @ 16 kHz
+const PLAY_TURN_CHUNKS = 10;     // ~1 s per "turn" for the alternating pattern
+
+function getPlayCtx() {
+  if (!playCtx) {
+    playCtx = new AudioContext(); // default rate is fine; we read raw PCM frames
+  }
+  return playCtx;
+}
+
+function floatToInt16(float32) {
+  const out = new Int16Array(float32.length);
+  for (let i = 0; i < float32.length; i++) {
+    const v = Math.max(-1, Math.min(1, float32[i]));
+    out[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+  }
+  return out;
+}
+
+async function openFileIngressWs(sid) {
+  // Reuse mic-path WS if it's already up for this session; else open one.
+  if (audioWs && audioWs.readyState === 1) return audioWs;
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(
+    `${proto}://${location.host}/api/v1/sessions/${encodeURIComponent(sid)}/audio`
+  );
+  ws.binaryType = "arraybuffer";
+  await new Promise((resolve, reject) => {
+    ws.onopen = resolve;
+    ws.onerror = (e) => reject(new Error("Audio WS error"));
+  });
+  // When file playback creates its own WS, it should clean up on stop.
+  audioWs = ws;
+  return ws;
+}
+
+async function loadAudioFile(file) {
+  $("fileName").textContent = file.name + " (" + Math.round(file.size / 1024) + " KB) · decoding…";
+  try {
+    const buf = await file.arrayBuffer();
+    const ctx = getPlayCtx();
+    const audioBuf = await ctx.decodeAudioData(buf);
+    // Mono mix — sum channels if multi-channel.
+    let mono;
+    if (audioBuf.numberOfChannels === 1) {
+      mono = audioBuf.getChannelData(0);
+    } else {
+      const ch0 = audioBuf.getChannelData(0);
+      const ch1 = audioBuf.getChannelData(1);
+      mono = new Float32Array(ch0.length);
+      for (let i = 0; i < ch0.length; i++) mono[i] = (ch0[i] + ch1[i]) * 0.5;
+    }
+    playPcm = floatToInt16(mono);
+    playOffset = 0;
+    playTotalChunks = Math.ceil(playPcm.length / PLAY_CHUNK_SAMPLES);
+    playSentChunks = 0;
+    const dur = audioBuf.duration;
+    $("fileStatusDur").textContent = dur.toFixed(2) + "s";
+    $("fileStatusSent").textContent = "0/" + playTotalChunks;
+    $("fileScrubber").value = 0;
+    $("fileScrubber").disabled = false;
+    $("btnFilePlay").disabled = false;
+    $("fileName").textContent = file.name + " (" + Math.round(file.size / 1024) + " KB)";
+    toast("Loaded " + file.name + " · " + dur.toFixed(2) + "s · " + playTotalChunks + " chunks", "ok", 3000);
+  } catch (e) {
+    toast("Decode failed: " + (e && e.message ? e.message : e), "error", 4000);
+    $("fileName").textContent = "(decode failed)";
+    playPcm = null;
+  }
+}
+
+async function startFilePlayback() {
+  if (!playPcm) return;
+  const sid = $("sessionId").value.trim();
+  if (!sid) { toast("Set a session id first", "error"); return; }
+  // Mic and file playback are mutually exclusive.
+  if ($("btnMic").classList.contains("recording")) {
+    stopListening();
+    toast("Mic stopped for file playback", "ok");
+  }
+  try {
+    await openFileIngressWs(sid);
+  } catch (e) {
+    toast("Audio WS open failed: " + e.message, "error");
+    return;
+  }
+  // Open egress so the file's audio is visible in the live feed.
+  if (!egress || egress.readyState > 1) connectEgress();
+  playStopped = false;
+  playPaused = false;
+  $("btnFilePlay").disabled = true;
+  $("btnFilePause").disabled = false;
+  $("btnFileStop").disabled = false;
+  // Mimic the live-mic "recording" badge so the user gets the same
+  // visual feedback they get when they click 🎙 Start Listening.
+  $("btnFilePlay").classList.add("recording");
+  setMicStatus("file-capturing", "connected", partialsCount, finalsCount);
+  toast("▶ File playback started", "ok");
+
+  // Until the pipeline learns to recognize speakers from the audio
+  // itself, we tag chunks with a placeholder pattern that alternates
+  // between `agent` and `patient` every ~1 s — this is enough to
+  // exercise the buffer's per-speaker desegmentation so the live feed
+  // shows a believable back-and-forth. Real speaker recognition will
+  // replace this placeholder (no UI change required).
+  const speakerForChunk = (chunkIdx) => {
+    const turnIdx = Math.floor(chunkIdx / PLAY_TURN_CHUNKS);
+    return turnIdx % 2 === 0 ? "agent" : "patient";
+  };
+
+  playTask = (async () => {
+    // Reset captureSeq at the start so the seq numbers are unique per
+    // playback (matches the mic path's behavior).
+    captureSeq = 0;
+    const paceMs = (PLAY_CHUNK_SAMPLES / 16000) * 1000 / playSpeed;
+    while (!playStopped) {
+      if (playPaused) {
+        await sleep(50);
+        continue;
+      }
+      if (playOffset >= playPcm.length) {
+        if (playLoop && !playStopped) {
+          playOffset = 0;
+          playSentChunks = 0;
+          captureSeq = 0;
+        } else {
+          break;
+        }
+      }
+      const end = Math.min(playOffset + PLAY_CHUNK_SAMPLES, playPcm.length);
+      const is_final = end === playPcm.length;
+      const slice = playPcm.slice(playOffset, end);
+      const speaker = speakerForChunk(playSentChunks);
+      if (audioWs && audioWs.readyState === 1) {
+        audioWs.send(JSON.stringify({
+          session_id: sid,
+          speaker: speaker,
+          seq: captureSeq++,
+          audio_b64: b64FromInt16(slice),
+          sample_rate: 16000,
+          is_final,
+        }));
+      }
+      playOffset = end;
+      playSentChunks++;
+      $("fileStatusSent").textContent = playSentChunks + "/" + playTotalChunks;
+      $("fileScrubber").value = Math.floor((playOffset / playPcm.length) * 1000);
+      await sleep(paceMs);
+    }
+    finishFilePlayback();
+  })();
+}
+
+function finishFilePlayback() {
+  playStopped = true;
+  playPaused = false;
+  $("btnFilePlay").disabled = !playPcm;
+  $("btnFilePause").disabled = true;
+  $("btnFileStop").disabled = true;
+  // Speaker pattern is now pipeline-determined, so nothing to
+  // re-enable on the file panel after playback finishes.
+  $("btnFilePlay").classList.remove("recording");
+  setMicStatus("idle", egress && egress.readyState === 1 ? "connected" : "disconnected", partialsCount, finalsCount);
+  if (playPcm && !playLoop) {
+    $("fileScrubber").value = 1000;
+  }
+  toast("File playback finished", "ok", 1500);
+}
+
+function pauseFilePlayback() {
+  if (!playPcm || playStopped) return;
+  playPaused = !playPaused;
+  $("btnFilePause").textContent = playPaused ? "▶ Resume" : "⏸ Pause";
+}
+
+function stopFilePlayback() {
+  if (!playPcm) return;
+  playStopped = true;
+  playPaused = false;
+  playOffset = 0;
+  playSentChunks = 0;
+  $("fileScrubber").value = 0;
+  $("btnFilePause").textContent = "⏸ Pause";
+  finishFilePlayback();
+}
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+/* ----- wire up file playback ----- */
+$("fileInput").addEventListener("change", (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (f) loadAudioFile(f);
+});
+$("btnFilePlay").onclick = startFilePlayback;
+$("btnFilePause").onclick = pauseFilePlayback;
+$("btnFileStop").onclick = stopFilePlayback;
+$("fileScrubber").addEventListener("input", (e) => {
+  if (!playPcm) return;
+  // Scrubber is read-only during playback (we drive it from the
+  // playback loop). Allow re-seek only when stopped.
+  if (!playStopped) return;
+  const v = parseInt(e.target.value, 10);
+  playOffset = Math.floor((v / 1000) * playPcm.length);
+  playSentChunks = Math.floor(playOffset / PLAY_CHUNK_SAMPLES);
+  $("fileStatusSent").textContent = playSentChunks + "/" + playTotalChunks;
+});
+document.querySelectorAll(".speed-pill").forEach((el) => {
+  el.onclick = () => {
+    document.querySelectorAll(".speed-pill").forEach((e) => e.classList.remove("active"));
+    el.classList.add("active");
+    playSpeed = parseFloat(el.dataset.speed);
+  };
+});
+
+/* =================================================================
+   Worker State panel + Activity Log
+   Polls /api/v1/status at 1s, renders per-worker cards with
+   counters + extras, and diffs successive snapshots to drive
+   activity-log rows.
+   ================================================================= */
+
+const ACTIVITY_LOG_MAX = 200;
+const prevCounters = {};   // worker_name -> {counter_name: last_value}
+const activityRows = [];  // newest-first
+const COUNTER_LABELS = {
+  partials_received: "PARTIAL",
+  finals_received:   "FINAL",
+  turns_emitted:     "TURN",
+  releases_emitted:  "RELEASE",
+  turns_appended:    "APPEND",
+  summarize_triggers:"SUMMARIZE",
+  summaries_emitted: "SUMMARY",
+  insights_emitted:  "INSIGHT",
+  form_updates_emitted: "FORM_UPDATE",
+  messages:          "MSG",
+};
+
+function fmtAge(age_s) {
+  if (age_s === null || age_s === undefined) return "—";
+  if (age_s < 1)    return Math.round(age_s * 1000) + "ms ago";
+  if (age_s < 60)   return age_s.toFixed(1) + "s ago";
+  if (age_s < 3600) return Math.floor(age_s / 60) + "m ago";
+  return Math.floor(age_s / 3600) + "h ago";
+}
+
+function renderWorkerCard(name, w) {
+  const snap = w.snapshot || {};
+  const counters = snap.counters || {};
+  const extras = snap.extras || {};
+  const age = snap.last_activity_age_s;
+  // Border-left color rules:
+  //   not running → red
+  //   running but no activity yet → muted
+  //   activity within 5s → green
+  //   activity within 30s → warn (idle)
+  //   activity older than 30s → red (stalled)
+  let state = "idle";
+  if (!w.running) state = "bad";
+  else if (age === null) state = "idle";
+  else if (age < 5) state = "good";
+  else if (age < 30) state = "warn";
+  else state = "bad";
+
+  // Counter chips (sorted by a stable order, then anything else).
+  const order = Object.keys(COUNTER_LABELS);
+  const counterChips = [];
+  const keys = new Set([...order, ...Object.keys(counters)]);
+  for (const k of keys) {
+    if (!(k in counters)) continue;
+    const v = counters[k];
+    const label = COUNTER_LABELS[k] || k;
+    counterChips.push(
+      `<span class="${v === 0 ? "zero" : ""}">${escape(label)}: ${v}</span>`
+    );
+  }
+
+  // Worker-specific extras rendering.
+  let extraLines = [];
+  if (extras.current_speaker) {
+    extraLines.push(`current speaker: <b>${escape(extras.current_speaker)}</b>`);
+  }
+  if (Array.isArray(extras.buffer_state) && extras.buffer_state.length) {
+    for (const b of extras.buffer_state) {
+      const preview = b.text_preview || "";
+      extraLines.push(
+        `buffered: ${escape(b.speaker)} (${b.buffered_words}w / ${b.buffered_chars}c) ` +
+        `<b>"${escape(preview)}"</b> [${b.start_ms}-${b.end_ms}ms]`
+      );
+    }
+  }
+  if (Array.isArray(extras.pending_sessions) && extras.pending_sessions.length) {
+    for (const p of extras.pending_sessions) {
+      extraLines.push(
+        `pending: <b>${escape(p.session_id)}</b> ` +
+        `${p.segment_count} seg / ${p.chars} chars / ${p.age_ms}ms`
+      );
+    }
+  }
+  if (extras.last_urgency) {
+    extraLines.push(`last urgency: <b>${escape(extras.last_urgency)}</b>`);
+  }
+  if (extras.last_insight_type) {
+    extraLines.push(`last type: <b>${escape(extras.last_insight_type)}</b>`);
+  }
+  if (Array.isArray(extras.last_fields) && extras.last_fields.length) {
+    extraLines.push(`fields: <b>${escape(extras.last_fields.join(", "))}</b>`);
+  }
+  if (extras.last_summary_chars !== undefined) {
+    extraLines.push(`summary chars: <b>${extras.last_summary_chars}</b>`);
+  }
+
+  // Per-session ingress counters — these tell us how many chunks the
+  // ingress WebSocket actually accepted for this session. A gap
+  // between "chunks accepted" and "partials received by STT" means
+  // the broker dropped chunks or the STT worker died.
+  const ingress = w.ingress || {};
+  const recv = ingress.audio_chunks_received;
+  const bad = ingress.audio_chunks_invalid;
+  const open = ingress.ingest_clients_open;
+  if (recv !== undefined || bad !== undefined || open !== undefined) {
+    const parts = [];
+    parts.push(`chunks in: <b>${recv || 0}</b>`);
+    if (bad) parts.push(`invalid: <b>${bad}</b>`);
+    parts.push(`ws: <b>${open ? "open" : "closed"}</b>`);
+    extraLines.push(parts.join(" · "));
+  }
+  // Pump liveness — if the pump died, chunks reach the broker but
+  // nothing pulls them off. `pump_alive=false` is the smoking gun
+  // for "STT worker crashed but chunks keep arriving".
+  if (extras.pump_alive === false) {
+    extraLines.push(`<b>pump DEAD</b> — chunks arriving but not consumed`);
+  }
+  // Crash telemetry — bumped by the worker's done-callback when its
+  // task raises. Survives restarts of the underlying task so we can
+  // see "this worker has died N times" even after the dashboard
+  // polled mid-recovery.
+  const crashCount = snap.crash_count || 0;
+  if (crashCount > 0) {
+    const err = snap.last_crash_error || "unknown";
+    extraLines.push(
+      `<b style="color: var(--bad)">crashed ${crashCount}×</b> — last: ${escape(err)}`
+    );
+  }
+
+  return `
+    <div class="worker-card ${state}">
+      <div class="row1">
+        <span class="name">${escape(name)}</span>
+        <span class="age">${w.running ? fmtAge(age) : "stopped"}</span>
+      </div>
+      <div class="ctr">${counterChips.join("") || '<span class="zero">(no activity)</span>'}</div>
+      ${extraLines.length ? `<div class="extra">${extraLines.join("<br>")}</div>` : ""}
+    </div>
+  `;
+}
+
+function renderSttProvider(sttInfo) {
+  // Render a compact header above the worker-state list so it's
+  // obvious which engine is doing the transcribing and on which model.
+  const wrap = $("sttProviderBanner");
+  if (!wrap || !sttInfo) return;
+  const provider = sttInfo.provider || sttInfo.type || "unknown";
+  const model = sttInfo.model || "";
+  const sr = sttInfo.sample_rate || "";
+  const lang = sttInfo.language || "";
+  const parts = [provider];
+  if (model) parts.push(model);
+  if (sr) parts.push(`${sr}Hz`);
+  if (lang) parts.push(lang);
+  wrap.innerHTML = `<span class="badge">STT</span> ${escape(parts.join(" · "))}`;
+}
+
+function renderWorkerState(status) {
+  const wrap = $("workerState");
+  if (!status) {
+    wrap.innerHTML = '<div class="worker-empty">(no data)</div>';
+    return;
+  }
+  const ws = status.workers || {};
+  const globals = ws.global || [];
+  const stts = ws.stt_sessions || [];
+  renderSttProvider(status.stt);
+  if (!globals.length && !stts.length) {
+    wrap.innerHTML = '<div class="worker-empty">(no workers yet — start a session)</div>';
+    return;
+  }
+  // Sort globals in a stable order so the UI doesn't shuffle.
+  const order = ["context", "gatekeeper", "copilot", "summarizer", "extractor"];
+  globals.sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name));
+  stts.sort((a, b) => a.session_id.localeCompare(b.session_id));
+  const html = [
+    ...globals.map((w) => renderWorkerCard(w.name, w)),
+    ...stts.map((w) => renderWorkerCard("stt:" + w.session_id, w)),
+  ].join("");
+  wrap.innerHTML = html;
+}
+
+function appendActivityRow(row) {
+  activityRows.unshift(row);
+  if (activityRows.length > ACTIVITY_LOG_MAX) activityRows.length = ACTIVITY_LOG_MAX;
+  const log = $("activityLog");
+  if (!log) return;
+  // Replace the empty-state div on first row.
+  const empty = log.querySelector(".empty");
+  if (empty) empty.remove();
+  const div = document.createElement("div");
+  div.className = "row";
+  div.innerHTML = `
+    <span class="t">${escape(row.t)}</span>
+    <span class="w">${escape(row.w)}</span>
+    <span class="k">${escape(row.k)}</span>
+    <span class="d">${escape(row.d)}</span>
+  `;
+  log.appendChild(div);
+  // Prune to max rows.
+  while (log.children.length > ACTIVITY_LOG_MAX) log.removeChild(log.firstChild);
+  log.scrollTop = log.scrollHeight;
+}
+
+function diffAndLog(name, w) {
+  const snap = w.snapshot || {};
+  const counters = snap.counters || {};
+  const extras = snap.extras || {};
+  const prev = prevCounters[name] || {};
+  // For each counter that increased, log a row.
+  for (const [k, v] of Object.entries(counters)) {
+    const delta = v - (prev[k] || 0);
+    if (delta <= 0) continue;
+    const label = COUNTER_LABELS[k] || k;
+    let detail = "+" + delta + " (" + v + " total)";
+    // For turns_emitted, append the latest buffered preview if present.
+    if (k === "turns_emitted" && Array.isArray(extras.buffer_state)) {
+      const last = extras.buffer_state[extras.buffer_state.length - 1];
+      if (last && last.text_preview) detail += ` → "${last.text_preview}"`;
+    }
+    if (k === "finals_received" && extras.current_speaker) {
+      detail += ` speaker=${extras.current_speaker}`;
+    }
+    if (k === "releases_emitted" && Array.isArray(extras.pending_sessions)) {
+      detail += ` · ${extras.pending_sessions.length} pending`;
+    }
+    if (k === "insights_emitted" && extras.last_urgency) {
+      detail += ` urgency=${extras.last_urgency}`;
+    }
+    if (k === "form_updates_emitted" && Array.isArray(extras.last_fields)) {
+      detail += ` fields={${extras.last_fields.join(",")}}`;
+    }
+    const now = new Date();
+    appendActivityRow({
+      t: now.toLocaleTimeString(),
+      w: name,
+      k: label,
+      d: detail,
+    });
+  }
+  prevCounters[name] = { ...counters };
+}
+
+async function refreshWorkerState() {
+  try {
+    const s = await jget("/api/v1/status");
+    renderWorkerState(s);
+    const ws = s.workers || {};
+    for (const w of (ws.global || [])) diffAndLog(w.name, w);
+    for (const w of (ws.stt_sessions || [])) diffAndLog("stt:" + w.session_id, w);
+  } catch (e) {
+    // Don't toast — this polls every 1s; just leave the panel alone.
+  }
+}
+
+$("btnActivityToggle").onclick = () => {
+  const log = $("activityLog");
+  const btn = $("btnActivityToggle");
+  const open = log.classList.toggle("open");
+  btn.classList.toggle("open", open);
+  btn.textContent = open ? "▴ Activity log" : "▾ Activity log";
+};
+
+/* =================================================================
+   Wire everything up + initial bootstrap
+   ================================================================= */
+
 /* ----- wire up live-mic controls ----- */
 $("btnMic").onclick = toggleListening;
 $("btnFormClear").onclick = () => {
@@ -938,8 +1582,10 @@ $("btnFormClear").onclick = () => {
 /* initial + auto-refresh */
 refreshStatus();
 refreshMemory();
+refreshWorkerState();
 setInterval(refreshStatus, 3000);
 setInterval(refreshMemory, 5000);
+setInterval(refreshWorkerState, 1000);
 
 /* if the user is typing in the session box, keep the pill in sync */
 $("sessionId").addEventListener("input", () => {

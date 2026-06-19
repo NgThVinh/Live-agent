@@ -42,7 +42,11 @@ async def get_status(request: Request) -> dict[str, Any]:
         ]
 
     # ---- STT ----
+    # Surface the provider + model + sample-rate so the dashboard can
+    # answer "which engine is transcribing this session right now?"
+    # without having to inspect the process.
     stt_info: dict[str, Any] = {"type": type(stt).__name__}
+    stt_info.update(manager.stt_provider)
     if hasattr(stt, "_chunk_ms"):
         stt_info["chunk_duration_ms"] = stt._chunk_ms  # noqa: SLF001
     if hasattr(stt, "_dialogue"):
@@ -65,10 +69,15 @@ async def get_status(request: Request) -> dict[str, Any]:
     }
 
     # ---- workers ----
+    # Each entry now includes a `snapshot` from `Worker.snapshot()` —
+    # the dashboard's Worker State panel consumes counters + extras
+    # to show live per-worker activity (STT buffer state, Gatekeeper
+    # pending sessions, Copilot last urgency, etc.).
     global_workers = [
         {
             "name": w.name,
             "running": w._task is not None and not w._task.done(),  # noqa: SLF001
+            "snapshot": w.snapshot(),
         }
         for w in manager._global_workers  # noqa: SLF001
     ]
@@ -76,9 +85,32 @@ async def get_status(request: Request) -> dict[str, Any]:
         {
             "session_id": sid,
             "running": w._task is not None and not w._task.done(),  # noqa: SLF001
+            "snapshot": w.snapshot(),
+            "ingress": manager.session_telemetry(sid),
         }
         for sid, w in manager._stt_workers.items()  # noqa: SLF001
     ]
+    # Also surface ingress telemetry for sessions that have an open WS
+    # but no STT worker yet (or whose STT worker has died) — these are
+    # exactly the "chunks arrive but nothing happens" cases we want the
+    # dashboard to catch.
+    for sid in manager.all_session_ids():
+        if sid in manager._stt_workers:  # noqa: SLF001
+            continue
+        stt_workers.append(
+            {
+                "session_id": sid,
+                "running": False,
+                "snapshot": {
+                    "last_activity_at": None,
+                    "last_activity_age_s": None,
+                    "counters": {},
+                    "extras": {},
+                },
+                "ingress": manager.session_telemetry(sid),
+            }
+        )
+
     workers_info: dict[str, Any] = {
         "global": global_workers,
         "stt_sessions": stt_workers,

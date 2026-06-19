@@ -85,8 +85,12 @@ class CopilotWorker(Worker):
                     if isinstance(msg, dict)
                     else msg
                 )
-                if seg.kind != "final":
-                    continue
+                # Broker contract: every published segment on
+                # `transcript.*` is a final stitched turn — the STT
+                # worker's `SpeakerTurnBuffer` emits one segment per
+                # speaker window with `kind` left unset. Filtering on
+                # `kind == "final"` here would silently drop every
+                # published turn and starve the copilot.
                 await self._handle(seg)
 
     async def _handle(self, seg: TranscriptSegment) -> None:
@@ -126,6 +130,14 @@ class CopilotWorker(Worker):
                 insight.type.value,
                 insight.urgency.value,
                 insight.title,
+            )
+            # Instrument: refresh `last_urgency` so the dashboard can
+            # show the most recent copilot output's urgency without
+            # re-fetching /api/v1/sessions/<sid>/insights.
+            self.record_activity(
+                "insights_emitted",
+                last_urgency=insight.urgency.value,
+                last_insight_type=insight.type.value,
             )
         except Exception as e:
             logger.exception("Copilot call failed for session={}: {!r}", seg.session_id, e)

@@ -30,12 +30,14 @@ async def audio_ingress(websocket: WebSocket, session_id: str) -> None:
 
     await websocket.accept()
     logger.info("Ingress opened session={} client={}", session_id, websocket.client)
+    manager.attach_ingest_client(session_id)
 
     # Lazily start the per-session STT worker the first time we see audio.
     # `ensure_stt_for` is async and internally awaits the worker's
     # `wait_ready` event so the first published chunk cannot be lost.
     await manager.ensure_stt_for(session_id)
     await memory.clear_session(session_id)  # fresh start
+    manager.clear_session_telemetry(session_id)
 
     try:
         while True:
@@ -43,12 +45,14 @@ async def audio_ingress(websocket: WebSocket, session_id: str) -> None:
             try:
                 chunk = AudioChunk.model_validate(raw)
             except Exception as e:
+                manager.bump_audio_chunks(session_id, invalid=True)
                 await websocket.send_json(
                     {"error": "invalid_chunk", "detail": str(e), "session_id": session_id}
                 )
                 continue
 
             if chunk.session_id != session_id:
+                manager.bump_audio_chunks(session_id, invalid=True)
                 await websocket.send_json(
                     {
                         "error": "session_mismatch",
@@ -58,6 +62,13 @@ async def audio_ingress(websocket: WebSocket, session_id: str) -> None:
                 )
                 continue
 
+            # Auto-restart: if the per-session STT worker died (e.g. the
+            # upstream Deepgram WS timed out), spin up a fresh one before
+            # publishing this chunk. `ensure_stt_for` is cheap when the
+            # worker is alive (one dict lookup + an `is_done()` check);
+            # on death it fully re-spawns the task and awaits ready.
+            await manager.ensure_stt_for(session_id)
+            manager.bump_audio_chunks(session_id)
             await broker.publish(topic_audio(session_id), chunk)
             await websocket.send_json(
                 AudioAck(session_id=session_id, seq=chunk.seq, accepted=True).model_dump()
@@ -70,3 +81,5 @@ async def audio_ingress(websocket: WebSocket, session_id: str) -> None:
             await websocket.close(code=status.WS_1011_INTERNAL_ERROR)
         except RuntimeError:
             pass
+    finally:
+        manager.detach_ingest_client(session_id)

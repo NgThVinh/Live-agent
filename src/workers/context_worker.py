@@ -36,9 +36,15 @@ class ContextWorker(Worker):
                     seg = TranscriptSegment.model_validate(msg)
                 else:
                     seg = msg
-                if seg.kind != "final":
-                    continue
+                # Broker contract: every published segment on
+                # `transcript.*` is a final stitched turn (the STT
+                # worker's `SpeakerTurnBuffer` emits one segment per
+                # speaker window with `kind` left unset). We do NOT
+                # filter on `kind == "final"` here — that would
+                # silently drop every published turn and starve the
+                # downstream pipeline.
                 await self.memory.append_transcript(seg)
+                self.record_activity("turns_appended")
                 if self.memory.should_summarize(seg.session_id):
                     # Atomically claim the trigger so a slow/failed
                     # Gemini call does not cause us to re-fire on
@@ -54,3 +60,7 @@ class ContextWorker(Worker):
                         logger.debug(
                             "Triggered summarization for session={}", seg.session_id
                         )
+                        # Instrument: distinguish summarize-triggers
+                        # from regular turns so the dashboard can
+                        # surface "context triggered a summarize".
+                        self.record_activity("summarize_triggers")

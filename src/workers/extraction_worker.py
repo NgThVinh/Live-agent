@@ -85,5 +85,11 @@ class ExtractionWorker(Worker):
                 release.session_id,
                 sorted(non_empty.keys()),
             )
+            # Instrument: track per-update field list so the dashboard
+            # can show "what fields did the extractor just touch".
+            self.record_activity(
+                "form_updates_emitted",
+                last_fields=sorted(non_empty.keys()),
+            )
         except Exception as e:
             logger.exception("Extractor call failed for session={}: {!r}", release.session_id, e)

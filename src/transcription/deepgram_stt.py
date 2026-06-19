@@ -73,6 +73,7 @@ class DeepgramSttService(SttService):
         diarize: bool = True,
         utterance_end_ms: int = 1000,
         keywords: list[str] | None = None,
+        max_connect_attempts: int = 5,
     ) -> None:
         if not api_key or not api_key.strip():
             raise ValueError("DeepgramSttService requires a non-empty api_key")
@@ -85,6 +86,7 @@ class DeepgramSttService(SttService):
 
         self._api_key = api_key.strip()
         self._interim = interim
+        self._max_connect_attempts = max_connect_attempts
         # Stashed for visibility (e.g. /api/v1/status).
         self.model = model
         self.language = language
@@ -96,16 +98,25 @@ class DeepgramSttService(SttService):
         # keyword boosting; for older Nova-2 models use `keywords` with a
         # `:boost` suffix. The SDK picks the right spelling per model
         # family; we only set the Nova-3 one.
+        #
+        # Boolean query params on the Deepgram API are typed
+        # `Literal["true", "false"]` — the SDK's URL encoder does NOT
+        # coerce Python `True` to the lowercase string `"true"`, so
+        # passing `diarize=True` produces `?diarize=True` in the URL
+        # which Deepgram silently rejects (every word returns
+        # speaker 0). Casting to the literal strings here is the
+        # simplest correct fix and keeps the door open for other
+        # params that follow the same pattern.
         self._connect_kwargs: dict[str, Any] = dict(
             model=model,
             language=language,
             encoding=encoding,
             sample_rate=sample_rate,
             channels=channels,
-            diarize=diarize,
-            vad_events=True,
+            diarize="true" if diarize else "false",
+            vad_events="true",
+            interim_results="true" if interim else "false",
             utterance_end_ms=utterance_end_ms,
-            interim_results=interim,
         )
         if self.keywords:
             self._connect_kwargs["keyterm"] = list(self.keywords)
@@ -115,22 +126,57 @@ class DeepgramSttService(SttService):
         session_id: str,
         chunks: AsyncIterator[AudioChunk],
     ) -> AsyncIterator[TranscriptSegment]:
+        # The Deepgram WS connect has a 10s `open_timeout`. If it
+        # times out (network blip, transient API outage, rate limit)
+        # the whole worker dies — and until now that meant every
+        # chunk after the crash was silently dropped because the
+        # per-session worker never restarted. Wrap the connect in a
+        # bounded retry loop with exponential backoff so a flaky
+        # network doesn't permanently kill transcription.
         client = AsyncDeepgramClient(api_key=self._api_key)
-        async with client.listen.v1.connect(**self._connect_kwargs) as conn:
-            sender_task = asyncio.create_task(self._send_loop(conn, chunks))
+        attempt = 0
+        while True:
             try:
-                # The async iterator yields Pydantic `ListenV1Results`
-                # objects directly — no JSON parsing in our hot path.
-                async for msg in conn:
-                    seg = _to_segment(msg, session_id)
-                    if seg is not None:
-                        yield seg
-            finally:
-                sender_task.cancel()
-                try:
-                    await sender_task
-                except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                    pass
+                async with client.listen.v1.connect(**self._connect_kwargs) as conn:
+                    sender_task = asyncio.create_task(self._send_loop(conn, chunks))
+                    try:
+                        async for msg in conn:
+                            seg = _to_segment(msg, session_id)
+                            if seg is not None:
+                                yield seg
+                        # Clean end of stream (e.g. Deepgram closed
+                        # gracefully). Break out of the retry loop —
+                        # there is nothing more to do for this session.
+                        return
+                    finally:
+                        sender_task.cancel()
+                        try:
+                            await sender_task
+                        except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                            pass
+                return  # never reached, but keeps the type-checker honest
+            except asyncio.CancelledError:
+                # Worker task is being shut down — propagate.
+                raise
+            except Exception as e:  # noqa: BLE001
+                attempt += 1
+                if attempt > self._max_connect_attempts:
+                    logger.error(
+                        "Deepgram connect exhausted {} attempts session={}: {!r}",
+                        self._max_connect_attempts, session_id, e,
+                    )
+                    raise
+                backoff = min(30.0, 2 ** min(attempt, 5))
+                logger.warning(
+                    "Deepgram connect failed (attempt {}/{}) session={}: {!r}; "
+                    "retrying in {:.1f}s",
+                    attempt, self._max_connect_attempts, session_id, e, backoff,
+                )
+                await asyncio.sleep(backoff)
+                # Loop continues — re-attempt the connect with a fresh
+                # conn object. The `chunks` iterator is preserved across
+                # the backoff, so any audio queued during the wait gets
+                # forwarded on the next attempt.
 
     async def _send_loop(
         self, conn: AsyncV1SocketClient, chunks: AsyncIterator[AudioChunk]
