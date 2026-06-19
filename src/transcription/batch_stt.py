@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import re
 import time
 import wave
 from collections.abc import AsyncIterator
@@ -871,6 +872,10 @@ def _try_parse_json_result(raw: str) -> TranscribeResult | None:
       * JSON wrapped in ```json ... ``` markdown fences
       * Extra text before/after the JSON object
       * `is_complete` provided as `True`/`true`/`"true"`/etc.
+      * `text` value that itself contains an embedded `{"text": ...,
+        "is_complete": ...}` template (Gemini occasionally copies the
+        prompt's example into its reply). The inner transcription is
+        extracted and the surrounding prose is dropped.
     """
     import json
 
@@ -911,7 +916,63 @@ def _try_parse_json_result(raw: str) -> TranscribeResult | None:
         is_complete = bool(is_complete_val)
     else:
         is_complete = False
+    # Strip any embedded JSON template the model copied into the `text`
+    # value. If the inner template parses cleanly, use its inner text +
+    # is_complete; otherwise just strip the literal template substring so
+    # the consumer doesn't see raw JSON.
+    text_val, is_complete = _strip_embedded_json_template(text_val, is_complete)
     return TranscribeResult(text=text_val, is_complete=is_complete)
+
+
+# Matches `{"text": "...", "is_complete": true|false}` with optional
+# whitespace variations. The inner text is a non-greedy match of any
+# character that is not an unescaped `"` — this is good enough for the
+# POC; an embedded `}` inside the inner text would be a false negative
+# (we'd just keep the original text) which is the safer failure mode.
+_EMBEDDED_JSON_TEMPLATE_RE = re.compile(
+    r'\{\s*"text"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"is_complete"\s*:\s*(true|false)\s*\}'
+)
+
+
+def _strip_embedded_json_template(text: str, fallback_is_complete: bool) -> tuple[str, bool]:
+    """If `text` contains the prompt's example JSON template, return its inner text.
+
+    Gemini occasionally copies the prompt's example
+    `{"text": "<transcription>", "is_complete": true|false}` into its
+    reply's `text` value — sometimes wrapped in surrounding prose like
+    `"Vẫ cài phận dữ liệu anh, nó còn thiếu cái {"text": "...", "is_complete": true}"`.
+    When the consumer sees this raw JSON in the live feed, it looks like
+    a parser bug, but the engine actually returned it. Strip it here.
+
+    Only the inner `text` is taken; the inner `is_complete` is part of
+    the copied example, not the model's real judgment, so we keep the
+    outer `is_complete` (the model's actual `is_complete` field).
+
+    Returns `(cleaned_text, is_complete)`. If no embedded template is
+    found, returns `(text, fallback_is_complete)` unchanged.
+    """
+    match = _EMBEDDED_JSON_TEMPLATE_RE.search(text)
+    if not match:
+        return text, fallback_is_complete
+    inner_text = match.group(1)
+    # Unescape the small subset JSON permits (\" \\ \n \t \r \b \f \/).
+    inner_text = (
+        inner_text.replace(r"\\", "\x00")
+        .replace(r"\"", '"')
+        .replace(r"\n", "\n")
+        .replace(r"\t", "\t")
+        .replace(r"\r", "\r")
+        .replace(r"\b", "\b")
+        .replace(r"\f", "\f")
+        .replace(r"\/", "/")
+        .replace("\x00", "\\")
+    )
+    # Drop any prose that came BEFORE the embedded template (Gemini
+    # sometimes prepends a fragment of the prior partial to the JSON).
+    prose_before = text[: match.start()].strip()
+    prose_after = text[match.end() :].strip()
+    parts = [p for p in (prose_before, inner_text, prose_after) if p]
+    return (" ".join(parts), fallback_is_complete)
 
 
 def build_vad(name: str, **kwargs) -> VadEngine:

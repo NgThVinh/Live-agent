@@ -81,13 +81,29 @@ def build_stt_service() -> SttService:
         # Diarizer is independently configurable from the STT engine.
         # `noop` is the safe default (no extra deps, no model load).
         # `pyannote` requires the [diarization] extra.
+        # `pyannote-api` is the hosted pyannote.ai HTTP API — just an
+        # API key, no model weights, no GPU, no system deps.
         diarizer_kwargs: dict = {
             "model": settings.stt.BATCH_DIARIZATION_MODEL,
-            "auth_token": settings.stt.BATCH_DIARIZATION_AUTH_TOKEN,
             "window_ms": settings.stt.BATCH_DIARIZATION_WINDOW_MS,
             "min_interval_ms": settings.stt.BATCH_DIARIZATION_MIN_INTERVAL_MS,
-            "sample_rate": settings.stt.BATCH_SAMPLE_RATE,
         }
+        if settings.stt.BATCH_DIARIZATION == "pyannote":
+            # Self-hosted: HF auth token (falls back to PYANNOTE_AUTH_TOKEN / HUGGING_FACE_HUB_TOKEN).
+            diarizer_kwargs["auth_token"] = settings.stt.BATCH_DIARIZATION_AUTH_TOKEN
+            # Local impl pre-computes its rolling PCM at construction time,
+            # so it needs the sample rate up-front.
+            diarizer_kwargs["sample_rate"] = settings.stt.BATCH_SAMPLE_RATE
+        elif settings.stt.BATCH_DIARIZATION == "pyannote-api":
+            # Hosted: Bearer token (falls back to PYANNOTE_API_KEY env).
+            import os
+
+            diarizer_kwargs["api_key"] = settings.stt.BATCH_DIARIZATION_API_KEY or os.environ.get("PYANNOTE_API_KEY", "")
+            diarizer_kwargs["base_url"] = settings.stt.BATCH_DIARIZATION_API_BASE_URL
+            diarizer_kwargs["model"] = settings.stt.BATCH_DIARIZATION_API_MODEL
+            diarizer_kwargs["timeout_s"] = settings.stt.BATCH_DIARIZATION_API_TIMEOUT_S
+            diarizer_kwargs["poll_timeout_s"] = settings.stt.BATCH_DIARIZATION_API_POLL_TIMEOUT_S
+            diarizer_kwargs["min_submit_window_ms"] = settings.stt.BATCH_DIARIZATION_API_MIN_SUBMIT_WINDOW_MS
         diarizer = build_diarization(settings.stt.BATCH_DIARIZATION, **diarizer_kwargs)
         return BatchSttService(
             sample_rate=settings.stt.BATCH_SAMPLE_RATE,

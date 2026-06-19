@@ -81,13 +81,34 @@ class SttSettings(BaseSettings):
     # Used when BACKEND=batch. Independently configurable from the STT
     # engine so you can mix-and-match: e.g. STT=openai-whisper +
     # diarization=pyannote. The diarizer's labels override chunk.speaker
-    # on emitted TranscriptSegment. NoopDiarization is the safe default;
-    # `pyannote` requires the `[diarization]` extra (pyannote.audio + torch).
-    BATCH_DIARIZATION: str = "noop"  # noop | pyannote
+    # on emitted TranscriptSegment. NoopDiarization is the safe default.
+    # `pyannote` (self-hosted) requires the `[diarization]` extra
+    # (pyannote.audio + torch + libsndfile1).
+    # `pyannote-api` is the hosted pyannote.ai HTTP API — no model
+    # weights, no GPU, no system deps; see BATCH_DIARIZATION_API_* below.
+    BATCH_DIARIZATION: str = "noop"  # noop | pyannote | pyannote-api
     BATCH_DIARIZATION_MODEL: str = "pyannote/speaker-diarization-3.1"
     BATCH_DIARIZATION_AUTH_TOKEN: str = ""  # falls back to PYANNOTE_AUTH_TOKEN / HUGGING_FACE_HUB_TOKEN
     BATCH_DIARIZATION_WINDOW_MS: int = 12000  # rolling PCM window per session
     BATCH_DIARIZATION_MIN_INTERVAL_MS: int = 1000  # rate-limit the pipeline call
+
+    # ---- Hosted pyannote.ai API (only when BATCH_DIARIZATION=pyannote-api) ----
+    # Uses pyannote.ai's hosted API (https://api.pyannote.ai). No model
+    # weights, no GPU, no system deps — works in the default lean image.
+    # Jobs take 5-30 s and are polled in the background; MIN_INTERVAL_MS
+    # above gates SUBMISSIONS, not completions, so 5 s is a sensible
+    # upper bound (the self-hosted `pyannote` default of 1 s is too
+    # aggressive for a hosted backend).
+    BATCH_DIARIZATION_API_KEY: str = ""  # falls back to PYANNOTE_API_KEY env
+    BATCH_DIARIZATION_API_BASE_URL: str = "https://api.pyannote.ai"
+    BATCH_DIARIZATION_API_MODEL: str = "precision-2"
+    BATCH_DIARIZATION_API_TIMEOUT_S: float = 30.0
+    BATCH_DIARIZATION_API_POLL_TIMEOUT_S: float = 120.0
+    # pyannote's hosted model needs a few seconds of audio to detect
+    # turn boundaries; sub-2 s clips reliably return `output.diarization=[]`.
+    # The diarizer skips the first submission until the rolling buffer
+    # reaches this size, then submits normally.
+    BATCH_DIARIZATION_API_MIN_SUBMIT_WINDOW_MS: int = 3000
 
 
 class GatekeeperSettings(BaseSettings):

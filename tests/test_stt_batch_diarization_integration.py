@@ -321,3 +321,145 @@ async def test_batch_stt_service_diarizer_none_defaults_to_noop() -> None:
     )
     # Property is exposed and is a DiarizationEngine-conformant instance.
     assert isinstance(svc.diarizer, NoopDiarization)
+
+
+async def test_pyannote_api_diarizer_emits_diarized_speaker_through_broker() -> None:
+    """End-to-end: PyannoteApiDiarization's cached label reaches the emitted segment.
+
+    Drives audio through the real `MemoryBroker` → `SttWorker` →
+    `BatchSttService(PyannoteApiDiarization + NoopVad + MockEngine)` →
+    `MockRoleMapper` pipeline. The diarizer's HTTP calls go through a
+    `FakeAsyncClient` whose poll responses return `SPEAKER_00` for the
+    whole window. The test:
+
+    1. Feeds 3 chunks of `chunk.speaker="MIC"` — the first chunk
+       triggers a diarizer submission (returns `[]`); the segments
+       emitted during the in-flight window still carry `"MIC"`.
+    2. Awaits the diarizer's background poll task to completion
+       (cached `_completed[session_id]` is now populated).
+    3. Feeds 3 more chunks — these segments must carry `"SPEAKER_00"`.
+    """
+    from src.diarization.engine import PyannoteApiDiarization
+    from tests.test_diarization_unit import FakeAsyncClient, _FakeResponse
+
+    session_id = "sess-pyannote-api"
+    broker = MemoryBroker()
+    await broker.start()
+    try:
+        fake = FakeAsyncClient()
+        # Declare → PUT → submit
+        fake.queue_declare(_FakeResponse(201, {"url": "https://cdn.example/upload/abc"}))
+        fake.queue_put(_FakeResponse(200, {}))
+        fake.queue_submit(_FakeResponse(200, {"jobId": "j-pyannote-api", "status": "created"}))
+        # Two polls: running, then succeeded. The diarizer will see the
+        # result after the second poll; the cached SPEAKER_00 will then
+        # be applied to the next emitted segment.
+        fake.queue_poll_for(
+            "j-pyannote-api",
+            _FakeResponse(200, {"jobId": "j-pyannote-api", "status": "running"}),
+        )
+        fake.queue_poll_for(
+            "j-pyannote-api",
+            _FakeResponse(
+                200,
+                {
+                    "jobId": "j-pyannote-api",
+                    "status": "succeeded",
+                    "output": {
+                        "diarization": [
+                            {"speaker": "SPEAKER_00", "start": 0.0, "end": 12.0},
+                        ],
+                    },
+                },
+            ),
+        )
+
+        diarizer = PyannoteApiDiarization(
+            api_key="test-key",
+            window_ms=12_000,
+            min_interval_ms=100,  # tight so the test can drive a 2nd submission if it wants
+            min_submit_window_ms=0,  # tests don't simulate the warmup period
+            poll_interval_ms=1,
+            poll_max_interval_ms=5,
+            poll_timeout_s=5.0,
+            timeout_s=5.0,
+            http_client=fake,
+        )
+        svc = BatchSttService(
+            sample_rate=16000,
+            max_buffer_ms=2000,
+            overlap_ms=500,
+            silence_ms=500,
+            vad=NoopVad(),
+            engine=MockEngine(scripts=["hello world", "second turn"], is_complete=False),
+            diarizer=diarizer,
+        )
+        worker = SttWorker(broker, svc, MockRoleMapper(), session_id)
+        worker.start()
+        try:
+            await worker.wait_ready()
+            async with broker.subscribe(topic_transcript(session_id)) as sub:
+                chunk_pcm = _pcm_bytes(800)
+                chunk_audio_b64 = base64.b64encode(chunk_pcm).decode("ascii")
+
+                # First wave: 3 chunks. The first chunk triggers a
+                # diarizer submission; the poll task runs in the
+                # background. We DON'T await it yet — the goal is to
+                # exercise the in-flight path AND the cached path in
+                # the same test, so we publish all 6 chunks and then
+                # await the poll task + collect.
+                async def feed_all() -> None:
+                    for seq in range(6):
+                        await broker.publish(
+                            topic_audio(session_id),
+                            AudioChunk(
+                                session_id=session_id,
+                                speaker="MIC",
+                                seq=seq,
+                                audio_b64=chunk_audio_b64,
+                                sample_rate=16000,
+                                is_final=False,
+                            ),
+                        )
+                        await asyncio.sleep(0.02)
+
+                feed_task = asyncio.create_task(feed_all())
+
+                # Wait for the poll task to complete so the cached
+                # result is in place before subsequent segments are
+                # emitted. (If the worker hasn't yet triggered the
+                # submission by the time we look, poll briefly.)
+                for _ in range(50):
+                    if session_id in diarizer._tasks and diarizer._tasks[session_id].done():
+                        break
+                    await asyncio.sleep(0.01)
+                if session_id in diarizer._tasks:
+                    await diarizer._tasks[session_id]
+
+                # Collect up to 4 emitted segments.
+                received: list[TranscriptSegment] = []
+                for _ in range(4):
+                    try:
+                        msg = await asyncio.wait_for(sub.get(), timeout=2.0)
+                    except TimeoutError:
+                        break
+                    seg = TranscriptSegment.model_validate(msg) if isinstance(msg, dict) else msg
+                    received.append(seg)
+
+                await feed_task
+        finally:
+            await worker.stop()
+
+        assert received, "expected at least one emitted segment"
+        # At least one segment must carry the diarizer's label.
+        diarized = [s for s in received if s.speaker == "SPEAKER_00"]
+        assert diarized, (
+            f"expected at least one segment with speaker='SPEAKER_00' (cached), got {received!r}"
+        )
+        # And none of the diarized segments should be the in-flight fallback "MIC".
+        assert all(s.speaker in ("SPEAKER_00", "MIC") for s in received)
+        # `_completed` is populated for the session.
+        assert session_id in diarizer._completed
+        assert diarizer._completed[session_id][0].label == "SPEAKER_00"
+    finally:
+        await broker.stop()

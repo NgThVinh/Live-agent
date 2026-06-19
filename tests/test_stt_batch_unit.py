@@ -24,6 +24,7 @@ from src.transcription.batch_stt import (
     TranscribeResult,
     VadEngine,  # noqa: F401
     WebRtcVad,
+    _try_parse_json_result,
 )
 
 
@@ -1637,3 +1638,124 @@ async def test_orchestrator_rate_limits_diarizer_to_min_interval_ms() -> None:
     # At most 2 calls: the first always runs, the rest are rate-limited
     # because the session clock (≤ 1000 ms) never crosses the 2000 ms threshold.
     assert sum(counter) <= 2, f"diarizer called {sum(counter)} times, expected <= 2"
+
+
+# ===========================================================================
+# _try_parse_json_result — embedded JSON template stripping
+# ===========================================================================
+#
+# Gemini occasionally copies the prompt's example JSON template into its
+# reply's `text` value, e.g. "Vẫ cài phận dữ liệu anh, nó còn thiếu cái
+# { \"text\": \"Alo, alo, alo.\", \"is_complete\": true }". Without
+# stripping, the raw JSON shows up in the live feed as if it were
+# transcript text. The parser now detects and removes the embedded
+# template, falling back to plain text only when no JSON is found.
+def test_try_parse_json_result_strips_embedded_json_template_in_text_value() -> None:
+    """Embedded `{"text": ...}` template inside the `text` value is extracted.
+
+    Regression for the live-feed bug: Gemini returned
+    `{"text": "Vẫ cài phận dữ liệu anh... { \"text\": \"Alo, alo, alo.\", \"is_complete\": true }", "is_complete": false}`.
+    The outer JSON parses, but the `text` value contains the prompt's
+    example template. The parser strips the template and returns the
+    inner text.
+    """
+    raw = (
+        '{"text": "Vẫ cài phận dữ liệu anh, nó còn thiếu cái '
+        '{ \\"text\\": \\"Alo, alo, alo. Alo 1 2 3 4.\\", \\"is_complete\\": true }", '
+        '"is_complete": false}'
+    )
+    result = _try_parse_json_result(raw)
+    assert result is not None
+    assert result.is_complete is False  # outer is_complete wins
+    # Embedded template stripped, inner text used.
+    assert "Alo, alo, alo. Alo 1 2 3 4." in result.text
+    assert '"text":' not in result.text
+    assert '"is_complete"' not in result.text
+    assert "{ " not in result.text and '{\\"' not in result.text
+
+
+def test_try_parse_json_result_handles_embedded_template_with_prose_around_it() -> None:
+    """Embedded template with surrounding prose is handled.
+
+    Gemini's "I have nothing new" reply (where the model echoes the
+    example template) becomes "phrasetext {embedded template} moretext".
+    The parser concatenates prose-before + inner-text + prose-after.
+    """
+    raw = (
+        '{"text": "tiếp theo { \\"text\\": \\"Alo, alo, alo.\\", \\"is_complete\\": true } ừm hừm", '
+        '"is_complete": true}'
+    )
+    result = _try_parse_json_result(raw)
+    assert result is not None
+    assert result.is_complete is True
+    # The literal JSON template is gone; the inner transcription is
+    # present, with surrounding prose preserved on either side.
+    assert "{ " not in result.text
+    assert "Alo, alo, alo." in result.text
+    assert "tiếp theo" in result.text
+    assert "ừm hừm" in result.text
+
+
+def test_try_parse_json_result_plain_json_still_works() -> None:
+    """Plain JSON without embedded template still parses correctly (regression check)."""
+    result = _try_parse_json_result('{"text": "hello world", "is_complete": true}')
+    assert result is not None
+    assert result.text == "hello world"
+    assert result.is_complete is True
+
+
+def test_try_parse_json_result_embedded_template_keeps_outer_is_complete() -> None:
+    """When the outer JSON's `is_complete` is False, that wins even if the
+    embedded template says `is_complete=true` — the inner value is just
+    the example template the model copied, not a real judgment.
+    """
+    raw = '{"text": "{ \\"text\\": \\"new words.\\", \\"is_complete\\": true }", "is_complete": false}'
+    result = _try_parse_json_result(raw)
+    assert result is not None
+    assert result.is_complete is False  # outer wins
+    assert "new words." in result.text
+    assert '"text"' not in result.text
+
+
+def test_try_parse_json_result_handles_prose_followed_by_json() -> None:
+    """The legacy 'prose then JSON' case still parses (no embedded template)."""
+    raw = 'Here is the transcript: {"text": "the new words", "is_complete": false}'
+    result = _try_parse_json_result(raw)
+    assert result is not None
+    assert result.text == "the new words"
+    assert result.is_complete is False
+
+
+def test_try_parse_json_result_returns_none_on_invalid_input() -> None:
+    """Garbage in → None out (orchestrator falls back to plain text)."""
+    assert _try_parse_json_result("") is None
+    assert _try_parse_json_result("not json at all") is None
+    assert _try_parse_json_result("[1, 2, 3]") is None  # not a dict
+
+
+# ===========================================================================
+# TextStitcher.merge — guard against the embedded-JSON pathological case
+# ===========================================================================
+def test_text_stitcher_merge_drops_word_overlap_against_garbage_suffix() -> None:
+    """When the new text contains the embedded JSON template as a suffix,
+    the word-overlap with the prior partial still works correctly.
+
+    Regression: the prior partial was "Vẫ cài phận dữ liệu anh" and the
+    engine returned "Vẫ cài phận dữ liệu anh { \"text\": \"Alo\" }". The
+    stitcher must identify the 5-word overlap and keep only the suffix.
+    """
+    previous = "Vẫ cài phận dữ liệu anh, nó còn thiếu cái"
+    current = (
+        'Vẫ cài phận dữ liệu anh, nó còn thiếu cái '
+        '{ "text": "Alo, alo, alo. Alo 1 2 3 4.", "is_complete": true }'
+    )
+    merged = TextStitcher.merge(previous, current)
+    # The shared prefix is deduplicated.
+    assert merged.count("Vẫ cài phận dữ liệu anh") == 1
+    # But the JSON template is still in the merged output (the stitcher
+    # is dumb — it doesn't parse JSON). The parser layer is responsible
+    # for stripping the embedded template. This test guards the
+    # word-overlap half of the pipeline: ensure the stitcher doesn't
+    # double the prefix and doesn't drop the suffix.
+    assert merged.startswith("Vẫ cài phận dữ liệu anh, nó còn thiếu cái")
+    assert "Alo, alo, alo" in merged
