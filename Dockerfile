@@ -8,6 +8,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # Install uv (fast Python package manager)
 RUN pip install --no-cache-dir uv
 
+# Install system libs for the [diarization] extra.
+# `libsndfile1` is the runtime dep for `soundfile` (used by pyannote.audio).
+# `--no-install-recommends` keeps the image lean; `rm -rf` keeps the layer small.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libsndfile1 \
+    && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 # Copy dependency manifests first for layer caching
@@ -15,7 +22,14 @@ COPY pyproject.toml uv.lock* ./
 
 # Install dependencies only — skip building the project itself to avoid
 # uv_build needing src/ present at install time.
-RUN uv sync --frozen --no-install-project --extra redis
+#
+# `UV_EXTRAS` is a build-arg so the heavy `[diarization]` extra
+# (`pyannote.audio` + `torch` ≈ 3 GB) is opt-in. The default image is
+# lean and only includes the `[redis]` extra. To opt into diarization:
+#   docker build --build-arg UV_EXTRAS="redis diarization" \
+#     -t clinical-scribe:diarization .
+ARG UV_EXTRAS=redis
+RUN uv sync --frozen --no-install-project --extra ${UV_EXTRAS}
 
 # Copy the source
 COPY src ./src

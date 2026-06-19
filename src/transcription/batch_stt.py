@@ -31,6 +31,12 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
+from src.diarization.engine import (
+    DiarizationEngine,
+    DiarizedSegment,
+    NoopDiarization,
+    pick_dominant_speaker,
+)
 from src.logger import logger
 from src.schemas.audio import AudioChunk
 from src.schemas.transcript import TranscriptSegment
@@ -959,6 +965,32 @@ def build_stt_engine(name: str, **kwargs) -> BatchSttEngine:
     raise ValueError(f"Unknown STT engine backend {name!r}. Expected 'openai-whisper', 'gemini', 'noop', or 'mock'.")
 
 
+def build_diarization(name: str, **kwargs) -> DiarizationEngine:
+    """Build a `DiarizationEngine` by name.
+
+    The diarizer is independently configurable from the STT engine so
+    the pipeline can mix best-in-class for each: e.g. STT=openai-whisper
+    + diarization=pyannote. The `DiarizationEngine` Protocol mirrors
+    `VadEngine` / `BatchSttEngine` and is implemented by `NoopDiarization`
+    and `PyannoteDiarization` (see `src/diarization/engine.py`).
+
+    Args:
+        name: `noop` | `pyannote`. Mirrors `build_vad` / `build_stt_engine`.
+        kwargs: Forwarded to the implementation's `__init__`. The
+            `pyannote` backend accepts `model=`, `auth_token=`,
+            `window_ms=`, `min_interval_ms=`, `sample_rate=`.
+
+    Returns:
+        A `DiarizationEngine` instance (never None).
+
+    Raises:
+        ValueError: if `name` is not a recognized diarization backend.
+    """
+    from src.diarization.engine import build_diarization as _build
+
+    return _build(name, **kwargs)
+
+
 @runtime_checkable
 class BatchSttEngine(Protocol):
     """Pluggable batch STT backend. Accepts a PCM blob, returns a TranscribeResult.
@@ -1037,15 +1069,37 @@ class BatchSttOrchestrator:
         overlap_ms: int = 1500,
         silence_ms: int = 500,
         sample_rate: int = 16000,
+        diarizer: DiarizationEngine | None = None,
+        diarizer_window_ms: int = 12000,
+        diarizer_min_interval_ms: int = 1000,
     ) -> None:
         if overlap_ms >= max_buffer_ms:
             raise ValueError(f"overlap_ms ({overlap_ms}) must be < max_buffer_ms ({max_buffer_ms})")
+        if diarizer_window_ms <= 0:
+            raise ValueError(f"diarizer_window_ms must be positive, got {diarizer_window_ms}")
+        if diarizer_min_interval_ms < 0:
+            raise ValueError(f"diarizer_min_interval_ms must be >= 0, got {diarizer_min_interval_ms}")
         self._engine = engine
         self._vad = vad
         self._max_buffer_ms = max_buffer_ms
         self._overlap_ms = overlap_ms
         self._silence_ms = silence_ms
         self._sample_rate = sample_rate
+        # Diarizer. Default to Noop so behaviour is identical to the
+        # pre-diarization code path when no diarizer is configured.
+        self._diarizer: DiarizationEngine = diarizer or NoopDiarization()
+        self._diarizer_window_ms = diarizer_window_ms
+        self._diarizer_min_interval_ms = diarizer_min_interval_ms
+        # Per-session state. The orchestrator is created fresh per session
+        # by `BatchSttService.transcribe`, so all of this is naturally
+        # per-session. `_session_id` is set in `feed`/`flush` so the
+        # diarizer (which may key state on it) can be called from
+        # `_refresh_diarizer`.
+        self._diarizer_window = PcmBuffer(sample_rate=sample_rate)
+        # Force the first diarize() call to run regardless of clock.
+        self._diarizer_last_run_ms = -10**9
+        self._last_diarization: list[DiarizedSegment] = []
+        self._session_id: str = ""
         self._buffer = PcmBuffer(sample_rate=sample_rate)
         self._clock_ms = 0
         self._current_speaker = ""
@@ -1079,6 +1133,70 @@ class BatchSttOrchestrator:
         except Exception:
             return TranscribeResult(text="", is_complete=False)
 
+    def _resolve_speaker(self, start_ms: int, end_ms: int) -> str:
+        """Pick the diarizer's dominant label for `[start_ms, end_ms]`, else `chunk.speaker`.
+
+        When the diarizer has data (`_last_diarization` non-empty AND at
+        least one segment overlaps the STT chunk's window), the diarizer
+        label wins. Otherwise we fall back to the raw `chunk.speaker`
+        the audio source sent (e.g. `"MIC"` for a live mic, `"agent_01"`
+        for a channel-separated PBX) — preserving pre-diarization
+        behaviour for the noop / cold-start paths.
+        """
+        label = pick_dominant_speaker(self._last_diarization, start_ms, end_ms)
+        return label if label is not None else self._current_speaker
+
+    async def _refresh_diarizer(self, pcm: bytes) -> None:
+        """Push the new chunk into the diarizer's rolling window; conditionally re-run.
+
+        Always appends `pcm` to `self._diarizer_window` and trims it to
+        the last `diarizer_window_ms` so the rolling window tracks the
+        most recent audio. The pipeline call itself is rate-limited:
+        we only re-run it when at least `diarizer_min_interval_ms` has
+        elapsed since the last run. `_diarizer_last_run_ms` starts at
+        `-10**9` so the first chunk always triggers a pipeline call
+        (and the first emitted segment still carries `chunk.speaker`
+        because the diarizer result is computed *during* the same feed
+        cycle but the orchestrator only consumes `_last_diarization` on
+        the next call — that's an acceptable trade-off documented in
+        the plan).
+
+        Errors from the diarizer are swallowed: a diarizer outage must
+        not block the STT pipeline. The orchestrator falls back to
+        `chunk.speaker` for the next segment.
+        """
+        self._diarizer_window.append(pcm)
+        self._diarizer_window.keep_last_ms(self._diarizer_window_ms)
+        if (self._clock_ms - self._diarizer_last_run_ms) < self._diarizer_min_interval_ms:
+            return
+        start = self._clock_ms - self._diarizer_window.duration_ms()
+        diar_t0 = time.perf_counter()
+        try:
+            self._last_diarization = await self._diarizer.diarize(
+                self._session_id,
+                self._diarizer_window.snapshot(),
+                self._sample_rate,
+                start_ms=start,
+                end_ms=self._clock_ms,
+            )
+        except Exception as e:
+            logger.warning(
+                "Diarizer call failed for session={} (falling back to chunk.speaker): {!r}",
+                self._session_id,
+                e,
+            )
+            self._last_diarization = []
+            return
+        diar_dt_ms = (time.perf_counter() - diar_t0) * 1000.0
+        self._diarizer_last_run_ms = self._clock_ms
+        logger.debug(
+            "Diarizer refreshed session={} n_segments={} dt_ms={:.3f} window_ms={}",
+            self._session_id,
+            len(self._last_diarization),
+            diar_dt_ms,
+            self._diarizer_window.duration_ms(),
+        )
+
     async def feed(self, session_id: str, chunk: AudioChunk) -> AsyncIterator[TranscriptSegment]:
         """Process one AudioChunk; yield zero or more TranscriptSegments.
 
@@ -1092,6 +1210,13 @@ class BatchSttOrchestrator:
         self._clock_ms += chunk_ms
         self._buffer.append(pcm)
         self._current_speaker = chunk.speaker
+        # Remember the session id so the diarizer (which may key state
+        # on it) can be called from `_refresh_diarizer`. The orchestrator
+        # is per-session so this never changes after the first feed().
+        self._session_id = session_id
+        # Refresh the diarizer's rolling window with this chunk's PCM.
+        # Rate-limited internally; the first call always runs.
+        await self._refresh_diarizer(pcm)
 
         # Time the VAD call. The full `buffer.snapshot()` (a bytes() copy
         # of up to 160 kB) is included in this number — that's the real
@@ -1144,7 +1269,7 @@ class BatchSttOrchestrator:
                 yield TranscriptSegment(
                     session_id=session_id,
                     kind="final",
-                    speaker=self._current_speaker,
+                    speaker=self._resolve_speaker(start_ms, end_ms),
                     text=final_text,
                     start_ms=start_ms,
                     end_ms=end_ms,
@@ -1161,7 +1286,7 @@ class BatchSttOrchestrator:
                 yield TranscriptSegment(
                     session_id=session_id,
                     kind="partial",
-                    speaker=self._current_speaker,
+                    speaker=self._resolve_speaker(start_ms, end_ms),
                     text=merged,
                     start_ms=start_ms,
                     end_ms=end_ms,
@@ -1201,7 +1326,7 @@ class BatchSttOrchestrator:
                 yield TranscriptSegment(
                     session_id=session_id,
                     kind="final",
-                    speaker=self._current_speaker,
+                    speaker=self._resolve_speaker(start_ms, end_ms),
                     text=final_text,
                     start_ms=start_ms,
                     end_ms=end_ms,
@@ -1216,7 +1341,7 @@ class BatchSttOrchestrator:
                 yield TranscriptSegment(
                     session_id=session_id,
                     kind="partial",
-                    speaker=self._current_speaker,
+                    speaker=self._resolve_speaker(start_ms, end_ms),
                     text=merged,
                     start_ms=start_ms,
                     end_ms=end_ms,
@@ -1242,6 +1367,12 @@ class BatchSttOrchestrator:
         """
         if self._buffer.duration_ms() == 0:
             return  # nothing to flush — already empty
+
+        # Set session_id and refresh the diarizer one last time so the
+        # final segment carries the most up-to-date speaker label.
+        self._session_id = session_id
+        if self._buffer.snapshot():
+            await self._refresh_diarizer(self._buffer.snapshot())
 
         audio = self._buffer.snapshot()
         audio_ms = self._buffer.duration_ms()
@@ -1269,7 +1400,7 @@ class BatchSttOrchestrator:
         yield TranscriptSegment(
             session_id=session_id,
             kind="final",
-            speaker=self._current_speaker,
+            speaker=self._resolve_speaker(start_ms, end_ms),
             text=result.text,
             start_ms=start_ms,
             end_ms=end_ms,
@@ -1280,21 +1411,26 @@ class BatchSttOrchestrator:
 class BatchSttService:
     """SttService adapter for the hybrid-chunking batch STT wrapper.
 
-    Composes a VadEngine (decides trailing silence) and a BatchSttEngine
-    (transcribes PCM) into a single `SttService` that consumes an async
-    stream of AudioChunks and yields TranscriptSegments.
+    Composes a VadEngine (decides trailing silence), a BatchSttEngine
+    (transcribes PCM), and an optional DiarizationEngine (overrides
+    `chunk.speaker` with per-session speaker labels) into a single
+    `SttService` that consumes an async stream of AudioChunks and yields
+    TranscriptSegments.
 
-    The VAD and engine are injected via `vad=` and `engine=` kwargs so
-    tests and the factory (Task 19) can swap backends without touching
-    this class.
+    The VAD, engine, and diarizer are injected via `vad=`, `engine=`,
+    and `diarizer=` kwargs so tests and the factory (Task 19) can swap
+    backends without touching this class.
 
-    When `vad=None` or `engine=None`, sensible local defaults are used:
+    When `vad=None`, `engine=None`, or `diarizer=None`, sensible local
+    defaults are used:
       * `vad=WebRtcVad(aggressiveness=2)` — production VAD
       * `engine=NoopEngine()`             — zero-cost baseline
+      * `diarizer=NoopDiarization()`      — fall back to `chunk.speaker`
 
     These defaults make BatchSttService usable without configuration
     for offline development, but production callers should always pass
-    explicit `vad=` and `engine=` (or use the factory from Task 19).
+    explicit `vad=`, `engine=`, and `diarizer=` (or use the factory
+    from Task 19).
     """
 
     def __init__(
@@ -1306,6 +1442,9 @@ class BatchSttService:
         silence_ms: int = 500,
         vad: VadEngine | None = None,
         engine: BatchSttEngine | None = None,
+        diarizer: DiarizationEngine | None = None,
+        diarizer_window_ms: int = 12000,
+        diarizer_min_interval_ms: int = 1000,
     ) -> None:
         if sample_rate != 16000:
             raise ValueError(f"sample_rate must be 16000 (PCM16 mono constraint), got {sample_rate}")
@@ -1317,6 +1456,11 @@ class BatchSttService:
         self._silence_ms = silence_ms
         self._vad = vad if vad is not None else WebRtcVad(aggressiveness=2)
         self._engine = engine if engine is not None else NoopEngine()
+        # Default to NoopDiarization so behaviour is identical to the
+        # pre-diarization code path when no diarizer is configured.
+        self._diarizer = diarizer if diarizer is not None else NoopDiarization()
+        self._diarizer_window_ms = diarizer_window_ms
+        self._diarizer_min_interval_ms = diarizer_min_interval_ms
 
     @property
     def vad(self) -> VadEngine:
@@ -1326,6 +1470,10 @@ class BatchSttService:
     def engine(self) -> BatchSttEngine:
         return self._engine
 
+    @property
+    def diarizer(self) -> DiarizationEngine:
+        return self._diarizer
+
     async def transcribe(
         self,
         session_id: str,
@@ -1334,9 +1482,9 @@ class BatchSttService:
         """Consume an async stream of AudioChunks; yield TranscriptSegments.
 
         Per session, a fresh BatchSttOrchestrator is created (carries the
-        chunking state — buffer, clock, previous_partial_text, current_speaker).
-        Flush at end-of-stream emits any remaining buffered audio as a final
-        segment (Task 11 fills the implementation).
+        chunking state — buffer, clock, previous_partial_text, current_speaker,
+        diarizer rolling window). Flush at end-of-stream emits any remaining
+        buffered audio as a final segment (Task 11 fills the implementation).
         """
         from src.transcription.service import SttService  # noqa: F401  structural typing only
 
@@ -1347,6 +1495,9 @@ class BatchSttService:
             overlap_ms=self._overlap_ms,
             silence_ms=self._silence_ms,
             sample_rate=self._sample_rate,
+            diarizer=self._diarizer,
+            diarizer_window_ms=self._diarizer_window_ms,
+            diarizer_min_interval_ms=self._diarizer_min_interval_ms,
         )
         async for chunk in chunks:
             async for seg in orch.feed(session_id, chunk):
@@ -1359,8 +1510,10 @@ __all__ = [
     "BatchSttEngine",
     "BatchSttOrchestrator",
     "BatchSttService",
+    "DiarizationEngine",
     "GeminiBatchEngine",
     "MockEngine",
+    "NoopDiarization",
     "NoopEngine",
     "NoopVad",
     "OpenAIWhisperEngine",
@@ -1368,6 +1521,7 @@ __all__ = [
     "TextStitcher",
     "VadEngine",
     "WebRtcVad",
+    "build_diarization",
     "build_stt_engine",
     "build_vad",
 ]

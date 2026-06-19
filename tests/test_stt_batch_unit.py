@@ -12,9 +12,11 @@ import base64
 
 import pytest
 
+from src.diarization.engine import StubDiarization
 from src.schemas.audio import AudioChunk
 from src.transcription.batch_stt import (
     MockEngine,  # noqa: F401
+    NoopDiarization,
     NoopEngine,
     NoopVad,
     PcmBuffer,
@@ -1505,3 +1507,133 @@ async def test_orchestrator_final_stitches_with_previous_partial() -> None:
     # of breath" — no overlap, so TextStitcher concats with a space.
     assert final.text == "the patient reports chest pain for three days and shortness of breath"
     assert final.speaker == "agent_01"
+
+
+# ---------------------------------------------------------------------------
+# Diarization integration with the orchestrator
+#
+# These tests verify the new `diarizer=` kwarg on `BatchSttOrchestrator`:
+# the diarizer's dominant label overrides `chunk.speaker` on emitted
+# segments, the orchestrator falls back to `chunk.speaker` when the
+# diarizer has no signal, and the orchestrator rate-limits the diarizer
+# call to at most one per `diarizer_min_interval_ms`.
+# ---------------------------------------------------------------------------
+
+
+async def test_orchestrator_uses_diarizer_dominant_label_when_present() -> None:
+    """When the diarizer returns a label overlapping the STT chunk, that label wins."""
+    from src.transcription.batch_stt import BatchSttOrchestrator
+
+    class StubEngine:
+        async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate, *, prior_final_text=""):
+            return TranscribeResult(text="hello", is_complete=True)
+
+    class StubVadNeverSilent:
+        def trailing_silence_ms(self, pcm: bytes) -> int:
+            return 0
+
+        def reset(self) -> None:
+            return
+
+    # `chunk.speaker="MIC"` (audio source) but the diarizer reports
+    # `SPEAKER_00` for the entire window → the emitted segment must carry
+    # `SPEAKER_00`, not `MIC`.
+    orch = BatchSttOrchestrator(
+        engine=StubEngine(),
+        vad=StubVadNeverSilent(),
+        max_buffer_ms=500,  # Trigger B fires after 1 x 500 ms chunk
+        overlap_ms=100,
+        silence_ms=500,
+        sample_rate=16000,
+        diarizer=StubDiarization(ranges=[(0, 5000, "SPEAKER_00")]),
+        # Rate-limit = 0 so the first chunk always triggers a diarize call.
+        diarizer_min_interval_ms=0,
+    )
+    chunk = make_audio_chunk(speaker="MIC", pcm_bytes=b"\x00\x01" * (16000 * 500 // 1000))
+    segs = [seg async for seg in orch.feed("sess-1", chunk)]
+    assert len(segs) == 1
+    assert segs[0].speaker == "SPEAKER_00", (
+        f"expected diarizer's dominant label 'SPEAKER_00', got {segs[0].speaker!r}"
+    )
+
+
+async def test_orchestrator_falls_back_to_chunk_speaker_when_diarizer_empty() -> None:
+    """With `NoopDiarization` (empty list) or empty-ranges StubDiarization, fall back to `chunk.speaker`."""
+    from src.transcription.batch_stt import BatchSttOrchestrator
+
+    class StubEngine:
+        async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate, *, prior_final_text=""):
+            return TranscribeResult(text="hello", is_complete=True)
+
+    class StubVadNeverSilent:
+        def trailing_silence_ms(self, pcm: bytes) -> int:
+            return 0
+
+        def reset(self) -> None:
+            return
+
+    for diarizer in (NoopDiarization(), StubDiarization(ranges=[])):
+        orch = BatchSttOrchestrator(
+            engine=StubEngine(),
+            vad=StubVadNeverSilent(),
+            max_buffer_ms=500,
+            overlap_ms=100,
+            silence_ms=500,
+            sample_rate=16000,
+            diarizer=diarizer,
+            diarizer_min_interval_ms=0,
+        )
+        chunk = make_audio_chunk(speaker="MIC", pcm_bytes=b"\x00\x01" * (16000 * 500 // 1000))
+        segs = [seg async for seg in orch.feed("sess-1", chunk)]
+        assert len(segs) == 1
+        assert segs[0].speaker == "MIC", (
+            f"expected chunk.speaker fallback 'MIC' for {type(diarizer).__name__}, "
+            f"got {segs[0].speaker!r}"
+        )
+
+
+async def test_orchestrator_rate_limits_diarizer_to_min_interval_ms() -> None:
+    """The orchestrator calls the diarizer at most once per `diarizer_min_interval_ms`."""
+    import asyncio
+
+    from src.transcription.batch_stt import BatchSttOrchestrator
+
+    class StubEngine:
+        async def transcribe_pcm(self, session_id, speaker, pcm, sample_rate, *, prior_final_text=""):
+            # Sleep so the wall clock advances between feeds.
+            await asyncio.sleep(0.01)
+            return TranscribeResult(text="hi", is_complete=True)
+
+    class StubVadNeverSilent:
+        def trailing_silence_ms(self, pcm: bytes) -> int:
+            return 0
+
+        def reset(self) -> None:
+            return
+
+    counter: list[int] = []
+    diarizer = StubDiarization(call_count=counter)
+
+    # Rate-limit: at most one call per 200 ms of session clock. 10 chunks
+    # of 100 ms each = 1000 ms of session clock → at most 5 calls. We
+    # assert ≤ 2 to be conservative (and to catch gross over-counting).
+    orch = BatchSttOrchestrator(
+        engine=StubEngine(),
+        vad=StubVadNeverSilent(),
+        max_buffer_ms=10_000,  # high enough that Trigger B doesn't fire
+        overlap_ms=100,
+        silence_ms=500,
+        sample_rate=16000,
+        diarizer=diarizer,
+        diarizer_min_interval_ms=2000,  # only the first call fires
+    )
+
+    chunk_pcm = b"\x00\x01" * (16000 * 100 // 1000)  # 100 ms of audio
+    for _seq in range(10):
+        chunk = make_audio_chunk(speaker="MIC", pcm_bytes=chunk_pcm)
+        async for _seg in orch.feed("sess-1", chunk):
+            pass
+
+    # At most 2 calls: the first always runs, the rest are rate-limited
+    # because the session clock (≤ 1000 ms) never crosses the 2000 ms threshold.
+    assert sum(counter) <= 2, f"diarizer called {sum(counter)} times, expected <= 2"

@@ -77,6 +77,18 @@ class SttSettings(BaseSettings):
     BATCH_TIMEOUT_S: float = 30.0
     BATCH_MOCK_SCRIPTS: str = ""  # comma-separated scripts for MockEngine
 
+    # ---- Batch diarization (per-session speaker labels) ----
+    # Used when BACKEND=batch. Independently configurable from the STT
+    # engine so you can mix-and-match: e.g. STT=openai-whisper +
+    # diarization=pyannote. The diarizer's labels override chunk.speaker
+    # on emitted TranscriptSegment. NoopDiarization is the safe default;
+    # `pyannote` requires the `[diarization]` extra (pyannote.audio + torch).
+    BATCH_DIARIZATION: str = "noop"  # noop | pyannote
+    BATCH_DIARIZATION_MODEL: str = "pyannote/speaker-diarization-3.1"
+    BATCH_DIARIZATION_AUTH_TOKEN: str = ""  # falls back to PYANNOTE_AUTH_TOKEN / HUGGING_FACE_HUB_TOKEN
+    BATCH_DIARIZATION_WINDOW_MS: int = 12000  # rolling PCM window per session
+    BATCH_DIARIZATION_MIN_INTERVAL_MS: int = 1000  # rate-limit the pipeline call
+
 
 class GatekeeperSettings(BaseSettings):
     """Semantic Gatekeeper tuning.

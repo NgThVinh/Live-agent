@@ -52,6 +52,7 @@ def build_stt_service() -> SttService:
         # stay optional.
         from src.transcription.batch_stt import (
             BatchSttService,
+            build_diarization,
             build_stt_engine,
             build_vad,
         )
@@ -77,6 +78,17 @@ def build_stt_service() -> SttService:
             scripts_raw = settings.stt.BATCH_MOCK_SCRIPTS
             engine_kwargs["scripts"] = [s.strip() for s in scripts_raw.split(",") if s.strip()] if scripts_raw else None
         engine = build_stt_engine(settings.stt.BATCH_ENGINE, **engine_kwargs)
+        # Diarizer is independently configurable from the STT engine.
+        # `noop` is the safe default (no extra deps, no model load).
+        # `pyannote` requires the [diarization] extra.
+        diarizer_kwargs: dict = {
+            "model": settings.stt.BATCH_DIARIZATION_MODEL,
+            "auth_token": settings.stt.BATCH_DIARIZATION_AUTH_TOKEN,
+            "window_ms": settings.stt.BATCH_DIARIZATION_WINDOW_MS,
+            "min_interval_ms": settings.stt.BATCH_DIARIZATION_MIN_INTERVAL_MS,
+            "sample_rate": settings.stt.BATCH_SAMPLE_RATE,
+        }
+        diarizer = build_diarization(settings.stt.BATCH_DIARIZATION, **diarizer_kwargs)
         return BatchSttService(
             sample_rate=settings.stt.BATCH_SAMPLE_RATE,
             max_buffer_ms=settings.stt.BATCH_MAX_BUFFER_MS,
@@ -84,6 +96,9 @@ def build_stt_service() -> SttService:
             silence_ms=settings.stt.BATCH_SILENCE_MS,
             vad=vad,
             engine=engine,
+            diarizer=diarizer,
+            diarizer_window_ms=settings.stt.BATCH_DIARIZATION_WINDOW_MS,
+            diarizer_min_interval_ms=settings.stt.BATCH_DIARIZATION_MIN_INTERVAL_MS,
         )
     raise ValueError(f"Unknown STT_BACKEND={backend!r}. Expected 'mock', 'noop', 'deepgram', 'gemini', or 'batch'.")
 
