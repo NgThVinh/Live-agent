@@ -31,11 +31,32 @@ async def test_short_term_is_a_ring_buffer():
 
 
 @pytest.mark.asyncio
-async def test_partials_are_ignored():
+async def test_append_transcript_accepts_any_kind():
+    """`append_transcript` is the in-process short-term writer; it
+    does NOT filter on `kind`. The `SpeakerTurnBuffer` (the layer
+    ABOVE this one) absorbs `kind="partial"` segments and never
+    publishes them to the broker, so in production this writer only
+    ever sees broker-path segments (`kind=None`). The writer itself
+    accepts any kind defensively — the broker contract is the
+    authoritative gatekeeper, not this function.
+
+    Pre-refactor: this test asserted `partials_are_ignored` because
+    the writer filtered on `seg.kind == "final"`. After the buffer
+    became the sole broker publisher, `kind` is NEVER set on
+    broker-path segments, so the writer's filter silently dropped
+    every published turn and starved the Memory tab. The filter was
+    removed; this test now pins the new contract.
+    """
     mem = MemoryStore()
-    await mem.append_transcript(_seg("ignored", kind="partial"))
+    await mem.append_transcript(_seg("a final", kind="final"))
+    await mem.append_transcript(_seg("a partial", kind="partial"))
+    await mem.append_transcript(_seg("no kind at all", kind=None))  # type: ignore[arg-type]
     snap = await mem.snapshot("s1")
-    assert snap.short_term == []
+    assert [t.text for t in snap.short_term] == [
+        "a final",
+        "a partial",
+        "no kind at all",
+    ]
 
 
 @pytest.mark.asyncio

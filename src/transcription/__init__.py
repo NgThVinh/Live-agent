@@ -5,6 +5,7 @@ from __future__ import annotations
 from src.config import settings
 from src.transcription.mock_stt import MockSttService
 from src.transcription.service import NoopSttService, SttService
+from src.transcription.silero_vad import SileroVad
 from src.transcription.speaker_turn_buffer import SpeakerTurn, SpeakerTurnBuffer
 
 
@@ -58,10 +59,12 @@ def build_stt_service() -> SttService:
             build_vad,
         )
 
-        vad = build_vad(
-            settings.stt.BATCH_VAD,
-            aggressiveness=settings.stt.BATCH_VAD_AGGRESSIVENESS,
-        )
+        vad_kwargs: dict = {"sample_rate": settings.stt.BATCH_SAMPLE_RATE}
+        if settings.stt.BATCH_VAD == "silero":
+            vad_kwargs["threshold"] = settings.stt.BATCH_VAD_SILERO_THRESHOLD
+        else:
+            vad_kwargs["aggressiveness"] = settings.stt.BATCH_VAD_AGGRESSIVENESS
+        vad = build_vad(settings.stt.BATCH_VAD, **vad_kwargs)
         engine_kwargs: dict = {
             "model": settings.stt.BATCH_MODEL,
             "language": settings.stt.BATCH_LANGUAGE,
@@ -99,7 +102,9 @@ def build_stt_service() -> SttService:
             # Hosted: Bearer token (falls back to PYANNOTE_API_KEY env).
             import os
 
-            diarizer_kwargs["api_key"] = settings.stt.BATCH_DIARIZATION_API_KEY or os.environ.get("PYANNOTE_API_KEY", "")
+            diarizer_kwargs["api_key"] = settings.stt.BATCH_DIARIZATION_API_KEY or os.environ.get(
+                "PYANNOTE_API_KEY", ""
+            )
             diarizer_kwargs["base_url"] = settings.stt.BATCH_DIARIZATION_API_BASE_URL
             diarizer_kwargs["model"] = settings.stt.BATCH_DIARIZATION_API_MODEL
             diarizer_kwargs["timeout_s"] = settings.stt.BATCH_DIARIZATION_API_TIMEOUT_S
@@ -140,6 +145,7 @@ def _parse_keywords(raw: str) -> list[str]:
 __all__ = [
     "MockSttService",
     "NoopSttService",
+    "SileroVad",
     "SpeakerTurn",
     "SpeakerTurnBuffer",
     "SttService",

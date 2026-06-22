@@ -212,27 +212,43 @@ def _to_segment(msg: Any, session_id: str) -> TranscriptSegment | None:
         return None
     if not getattr(msg, "channel", None):
         return None
-    alts = msg.channel.alternatives or []
-    if not alts:
+    try:
+        # Deepgram SDK ≥4.x returns `channel` as a list of channel
+        # objects in some configurations (and as a single object in
+        # others — see test_stt_deepgram_unit.py). We accept both.
+        ch = msg.channel
+        if isinstance(ch, list):
+            if not ch:
+                return None
+            ch = ch[0]
+        alts = getattr(ch, "alternatives", None) or []
+        if not alts:
+            return None
+        best = alts[0]
+        text = (best.transcript or "").strip()
+        if not text:
+            return None
+        words = best.words or []
+        speaker_label = _dominant_speaker(words) or "SPEAKER_00"
+        start_ms, end_ms = _word_span_ms(words)
+        is_final = bool(getattr(msg, "is_final", False))
+        return TranscriptSegment(
+            session_id=session_id,
+            speaker=speaker_label,
+            kind="final" if is_final else "partial",
+            text=text,
+            start_ms=start_ms,
+            end_ms=end_ms,
+            confidence=float(getattr(best, "confidence", 1.0) or 1.0),
+        )
+    except Exception as e:
+        logger.warning(
+            "_to_segment parse failed session={} type={} err={}",
+            session_id,
+            getattr(msg, "type", "?"),
+            e,
+        )
         return None
-    best = alts[0]
-    text = (best.transcript or "").strip()
-    if not text:
-        return None
-    words = best.words or []
-    speaker_label = _dominant_speaker(words) or "SPEAKER_00"
-    start_ms, end_ms = _word_span_ms(words)
-    is_final = bool(getattr(msg, "is_final", False))
-    return TranscriptSegment(
-        session_id=session_id,
-        speaker=speaker_label,
-        kind="final" if is_final else "partial",
-        text=text,
-        start_ms=start_ms,
-        end_ms=end_ms,
-        confidence=float(getattr(best, "confidence", 1.0) or 1.0),
-    )
-
 
 def _dominant_speaker(words: list[Any]) -> str | None:
     """Pick the most-frequent speaker tag in a word list."""

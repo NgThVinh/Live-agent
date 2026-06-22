@@ -979,8 +979,11 @@ def build_vad(name: str, **kwargs) -> VadEngine:
     """Build a VadEngine by name.
 
     Args:
-        name: `webrtcvad` | `noop`
+        name: `webrtcvad` | `silero` | `noop`
         kwargs: forwarded to the implementation's __init__
+            (`aggressiveness` for webrtcvad; `threshold` + `sample_rate`
+            for silero). Unknown kwargs are ignored — impls that don't
+            recognize a kwarg simply drop it.
 
     Returns:
         A VadEngine instance (never None).
@@ -992,9 +995,18 @@ def build_vad(name: str, **kwargs) -> VadEngine:
     if normalized in ("webrtcvad", "webrtc", "vad"):
         aggressiveness = kwargs.pop("aggressiveness", 2)
         return WebRtcVad(aggressiveness=aggressiveness)
+    if normalized in ("silero", "silero-vad"):
+        # Lazy import — `silero-vad` is only required when this backend
+        # is selected. Raises ImportError with a clear message at __init__
+        # if the package isn't installed.
+        from src.transcription.silero_vad import SileroVad
+
+        threshold = kwargs.pop("threshold", 0.5)
+        sample_rate = kwargs.pop("sample_rate", 16000)
+        return SileroVad(threshold=threshold, sample_rate=sample_rate)
     if normalized in ("noop", "none", "off"):
         return NoopVad()
-    raise ValueError(f"Unknown VAD backend {name!r}. Expected 'webrtcvad' or 'noop'.")
+    raise ValueError(f"Unknown VAD backend {name!r}. Expected 'webrtcvad', 'silero', or 'noop'.")
 
 
 def build_stt_engine(name: str, **kwargs) -> BatchSttEngine:
@@ -1158,7 +1170,7 @@ class BatchSttOrchestrator:
         # `_refresh_diarizer`.
         self._diarizer_window = PcmBuffer(sample_rate=sample_rate)
         # Force the first diarize() call to run regardless of clock.
-        self._diarizer_last_run_ms = -10**9
+        self._diarizer_last_run_ms = -(10**9)
         self._last_diarization: list[DiarizedSegment] = []
         self._session_id: str = ""
         self._buffer = PcmBuffer(sample_rate=sample_rate)

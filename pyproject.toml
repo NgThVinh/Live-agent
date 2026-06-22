@@ -10,6 +10,7 @@ dependencies = [
     "pydantic-settings>=2.6.0",
     "setuptools>=68.0.0,<81",
     "webrtcvad>=2.0.10",
+    "silero-vad[onnx-cpu]>=5.1",
     "loguru>=0.7.2",
     "httpx>=0.27.2",
     "pydantic-ai>=0.0.14",

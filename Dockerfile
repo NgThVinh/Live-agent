@@ -8,11 +8,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # Install uv (fast Python package manager)
 RUN pip install --no-cache-dir uv
 
-# Install system libs for the [diarization] extra.
-# `libsndfile1` is the runtime dep for `soundfile` (used by pyannote.audio).
+# Install system libs.
+# - `libsndfile1` is the runtime dep for `soundfile` (used by pyannote.audio).
+# - `build-essential` provides `gcc`/`g++` so C-extension deps (webrtcvad,
+#   and pyannote.audio / torch under the `[diarization]` extra) can compile.
 # `--no-install-recommends` keeps the image lean; `rm -rf` keeps the layer small.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libsndfile1 \
+    && apt-get install -y --no-install-recommends libsndfile1 build-essential \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

@@ -87,17 +87,19 @@
     ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.16); }
 
     /* ──────────────────────────────────────────────────────────────
-       Layout grid
+       Layout grid — inspector sits NEXT TO the rail (not on the far
+       right), so clicking a rail entry reads its detail immediately.
+       The main stage occupies the right side of the row.
        ────────────────────────────────────────────────────────────── */
     .app {
       display: grid;
       height: 100vh;
       grid-template-rows: var(--bar-h) 1fr var(--trace-h);
-      grid-template-columns: var(--rail-w) 1fr var(--inspector-w);
+      grid-template-columns: var(--rail-w) var(--inspector-w) 1fr;
       grid-template-areas:
-        "bar  bar  bar"
-        "rail main inspector"
-        "trace trace trace";
+        "bar  bar       bar"
+        "rail inspector main"
+        "trace trace    trace";
       transition: grid-template-rows 200ms ease;
     }
     .app.trace-collapsed {
@@ -106,7 +108,7 @@
     .command-bar     { grid-area: bar; }
     .pipeline-rails  { grid-area: rail; border-right: 1px solid var(--border); overflow-y: auto; }
     .main-stage      { grid-area: main; overflow: hidden; display: flex; flex-direction: column; min-width: 0; }
-    .probe-inspector { grid-area: inspector; border-left: 1px solid var(--border); overflow-y: auto; }
+    .probe-inspector { grid-area: inspector; border-right: 1px solid var(--border); overflow-y: auto; }
     .trace-log       { grid-area: trace; border-top: 1px solid var(--border); overflow: hidden; display: flex; flex-direction: column; }
 
     /* ──────────────────────────────────────────────────────────────
@@ -1136,28 +1138,191 @@
     .rec-overlay {
       position: fixed;
       inset: 0;
-      background: rgba(10,14,20,0.85);
+      background:
+        radial-gradient(ellipse at 50% 40%, rgba(214,40,40,0.06) 0%, transparent 60%),
+        rgba(244, 241, 234, 0.92);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
       z-index: 400;
       display: none;
       align-items: center;
       justify-content: center;
-      flex-direction: column;
-      gap: 16px;
-      pointer-events: none;
+      pointer-events: auto;
     }
     .rec-overlay.show { display: flex; }
-    .rec-overlay .big {
+    .rec-overlay.compact {
+      /* File playback running — collapse to a floating card so the
+         telemetry underneath stays visible. Triggered when playback
+         actually starts (overlay.dataset.state === 'busy'). */
+      inset: auto;
+      right: 24px;
+      bottom: 24px;
+      width: 340px;
+      background: transparent;
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+      align-items: flex-end;
+    }
+    .rec-overlay.compact .overlay-card { box-shadow: 0 16px 40px rgba(20,16,8,0.22); }
+    .rec-overlay.compact .drop-head,
+    .rec-overlay.compact .fp-head { padding-bottom: 10px; }
+    .rec-overlay.compact .drop-body { display: none; }
+    .rec-overlay.drag .overlay-card { border-color: var(--red); background: rgba(214,40,40,0.05); }
+
+    .overlay-card {
+      width: min(560px, 90vw);
+      background: var(--surface);
+      border: 1px solid var(--border-2);
+      border-radius: 6px;
+      padding: 28px 32px;
+      box-shadow: 0 24px 60px rgba(20,16,8,0.18);
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    /* Drop zone (idle state) */
+    .drop-head {
+      display: flex; align-items: center; gap: 12px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 14px;
+    }
+    .drop-icon {
+      width: 40px; height: 40px;
+      display: flex; align-items: center; justify-content: center;
+      border: 1px solid var(--red); border-radius: 50%;
+      color: var(--red);
+      font-family: var(--font-display); font-size: 22px;
+    }
+    .drop-title {
       font-family: var(--font-display);
-      font-size: 36px;
-      font-style: italic;
-      color: var(--text);
+      font-size: 24px; font-style: italic;
+      color: var(--text); letter-spacing: -0.01em;
     }
-    .rec-overlay .sub {
-      font-size: 11px;
-      letter-spacing: 0.12em;
-      text-transform: uppercase;
-      color: var(--text-dim);
+    .drop-title small {
+      display: block; font-family: var(--font-mono);
+      font-style: normal; font-size: 10px;
+      color: var(--text-dim); letter-spacing: 0.08em;
+      text-transform: uppercase; margin-top: 2px;
     }
+
+    .drop-body {
+      padding: 18px 0 4px;
+      text-align: center;
+    }
+    .drop-arrow {
+      font-family: var(--font-display); font-size: 30px;
+      color: var(--text-dim); margin-bottom: 8px;
+    }
+    .drop-hint {
+      font-size: 11px; letter-spacing: 0.08em;
+      text-transform: uppercase; color: var(--text-mute);
+      margin-bottom: 16px;
+    }
+    .browse-btn {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 10px 22px;
+      background: var(--red); color: #fff;
+      border-radius: 3px; font-size: 11px;
+      letter-spacing: 0.1em; text-transform: uppercase;
+      font-weight: 600;
+      box-shadow: 0 4px 12px rgba(214,40,40,0.3);
+      transition: all 150ms ease;
+    }
+    .browse-btn:hover { background: #b71c1c; transform: translateY(-1px); }
+    .drop-formats {
+      font-size: 9px; letter-spacing: 0.14em;
+      text-transform: uppercase; color: var(--text-dim);
+      margin-top: 16px;
+    }
+
+    /* File preview / playback (busy state) */
+    .file-preview {
+      display: flex; flex-direction: column; gap: 14px;
+    }
+    .fp-head {
+      display: flex; align-items: center; gap: 12px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 14px;
+    }
+    .fp-icon {
+      width: 40px; height: 40px;
+      display: flex; align-items: center; justify-content: center;
+      background: var(--surface-2); border: 1px solid var(--border-2);
+      border-radius: 4px; color: var(--blue);
+      font-family: var(--font-display); font-size: 18px;
+    }
+    .fp-name {
+      font-family: var(--font-display); font-size: 18px;
+      color: var(--text); letter-spacing: -0.01em;
+      word-break: break-all;
+    }
+    .fp-meta {
+      display: flex; gap: 14px; flex-wrap: wrap;
+      font-size: 10px; color: var(--text-mute);
+      letter-spacing: 0.04em; text-transform: uppercase;
+      margin-top: 2px;
+    }
+    .fp-meta .k { color: var(--text-dim); margin-right: 4px; }
+
+    .fp-progress {
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .fp-bar {
+      position: relative; height: 6px;
+      background: var(--surface-3); border-radius: 3px;
+      overflow: hidden;
+    }
+    .fp-bar-fill {
+      position: absolute; inset: 0;
+      width: 0%;
+      background: linear-gradient(90deg, var(--blue), var(--cyan));
+      transition: width 120ms ease;
+    }
+    .fp-bar-fill.done { background: var(--green); }
+    .fp-times {
+      display: flex; justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 10px; color: var(--text-dim);
+      font-variant-numeric: tabular-nums;
+    }
+    .fp-times .now { color: var(--text); }
+
+    .fp-controls {
+      display: flex; gap: 8px; align-items: center;
+    }
+    .fp-btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 7px 14px;
+      background: var(--surface-2); border: 1px solid var(--border-2);
+      border-radius: 3px; font-size: 10px;
+      letter-spacing: 0.08em; text-transform: uppercase;
+      font-weight: 500;
+      transition: all 150ms ease;
+    }
+    .fp-btn:hover { background: var(--surface-3); border-color: var(--text-mute); }
+    .fp-btn.primary { background: var(--blue); color: #fff; border-color: var(--blue); }
+    .fp-btn.primary:hover { background: #0d47a1; border-color: #0d47a1; }
+    .fp-btn.danger { color: var(--red); border-color: rgba(214,40,40,0.35); }
+    .fp-btn.danger:hover { background: rgba(214,40,40,0.08); }
+    .fp-spacer { flex: 1; }
+
+    .fp-status {
+      font-size: 10px; letter-spacing: 0.06em;
+      text-transform: uppercase; color: var(--text-dim);
+      display: flex; align-items: center; gap: 6px;
+    }
+    .fp-status .led-tiny {
+      width: 6px; height: 6px; border-radius: 50%;
+      background: var(--text-dim);
+    }
+    .fp-status.streaming .led-tiny { background: var(--blue); animation: pulse 1.2s ease-in-out infinite; }
+    .fp-status.paused    .led-tiny { background: var(--amber); }
+    .fp-status.done      .led-tiny { background: var(--green); }
+    .fp-status.error     .led-tiny { background: var(--red); }
+
+    /* Hidden file input — triggered by browse button or overlay click */
+    #filePicker { display: none; }
   </style>
 </head>
 <body>
@@ -1418,9 +1583,51 @@
   <div id="modalLayer"></div>
 
   <!-- REC file-drop overlay -->
-  <div class="rec-overlay" id="recOverlay">
-    <div class="big">drop audio file</div>
-    <div class="sub">WAV · MP3 · OGG · FLAC · M4A</div>
+  <div class="rec-overlay" id="recOverlay" data-state="idle">
+    <!-- IDLE state: drop zone -->
+    <div class="overlay-card" id="overlayDrop" data-state-show="idle">
+      <div class="drop-head">
+        <div class="drop-icon">↓</div>
+        <div class="drop-title">Drop audio file
+          <small>or click anywhere in this panel to browse</small>
+        </div>
+      </div>
+      <div class="drop-body">
+        <div class="drop-arrow">⤓</div>
+        <div class="drop-hint">drag a clip from your desktop</div>
+        <button class="browse-btn" id="browseBtn" type="button">
+          <span>⊟</span><span>Browse files</span>
+        </button>
+        <div class="drop-formats">supported · wav · mp3 · ogg · flac · m4a</div>
+      </div>
+    </div>
+
+    <!-- BUSY state: file preview + playback -->
+    <div class="overlay-card file-preview" id="overlayBusy" data-state-show="busy" style="display:none">
+      <div class="fp-head">
+        <div class="fp-icon">♪</div>
+        <div style="flex:1;min-width:0">
+          <div class="fp-name" id="fpName">—</div>
+          <div class="fp-meta" id="fpMeta">—</div>
+        </div>
+      </div>
+      <div class="fp-progress">
+        <div class="fp-bar"><div class="fp-bar-fill" id="fpBarFill"></div></div>
+        <div class="fp-times">
+          <span><span class="now" id="fpNow">0:00</span> / <span id="fpTotal">0:00</span></span>
+          <span><span id="fpChunks">0</span> chunks</span>
+        </div>
+      </div>
+      <div class="fp-controls">
+        <button class="fp-btn primary" id="fpPlay" type="button">▶ Play</button>
+        <button class="fp-btn" id="fpPause" type="button" disabled>⏸ Pause</button>
+        <span class="fp-spacer"></span>
+        <span class="fp-status" id="fpStatus"><span class="led-tiny"></span><span id="fpStatusText">ready</span></span>
+        <button class="fp-btn danger" id="fpCancel" type="button">✕ Close</button>
+      </div>
+    </div>
+
+    <input type="file" id="filePicker" accept="audio/*,.wav,.mp3,.ogg,.flac,.m4a" />
   </div>
 
   <!-- Toast -->
@@ -1468,6 +1675,10 @@
       fileWs: null,
       fileReader: null,
       filePaused: false,
+      // File playback — pre-decoded PCM, decoded buffer for re-use
+      file: null,           // { name, size, type, duration_s, sample_rate, channels, pcm: Int16Array }
+      filePlayAbort: false, // set true to halt the streaming loop
+      fileChunkCount: 0,    // chunks sent in current playback
 
       // Mic RMS history (rolling ~10s for inspector sparkline)
       rmsHistory: [],
@@ -1972,12 +2183,19 @@
       html += '<div class="divider"></div>';
       html += '<div class="section-label">Ingress detail</div>';
 
-      // Mode + WS state
+      // Mode + WS state. Pick the right WS for the current mode — the
+      // mic path owns `state.audioWs`, file playback owns `state.fileWs`,
+      // and synthetic uses `state.synthWs`. Reading the wrong one makes
+      // the inspector lie (e.g. "never opened" while file playback is
+      // actively streaming).
+      const activeWs = mode === 'file' ? state.fileWs : mode === 'synthetic' ? state.synthWs : state.audioWs;
+      const activeOpen  = activeWs && activeWs.readyState === 1;
+      const activeClosed = activeWs && (activeWs.readyState === 2 || activeWs.readyState === 3);
       const modeLabel = mode === 'mic' ? 'mic live' : mode === 'file' ? 'file ready' : mode === 'synthetic' ? 'synthetic' : 'idle';
-      const wsLabel = !state.audioWs ? 'never opened' : wsOpen ? 'open' : wsClosed ? 'closed' : 'connecting…';
+      const wsLabel = !activeWs ? 'never opened' : activeOpen ? 'open' : activeClosed ? 'closed' : 'connecting…';
       html += '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">';
       html += '<span class="ing-mode-pill ' + esc(mode) + '"><span class="dot"></span>' + modeLabel + '</span>';
-      html += '<span class="pill ' + (wsOpen ? 'green' : wsClosed ? 'red' : '') + '">ws · ' + esc(wsLabel) + '</span>';
+      html += '<span class="pill ' + (activeOpen ? 'green' : activeClosed ? 'red' : '') + '">ws · ' + esc(wsLabel) + '</span>';
       html += '<span class="pill">session · ' + esc(sessionId) + '</span>';
       html += '</div>';
 
@@ -2740,15 +2958,40 @@
         startMic();
       } else if (mode === 'file') {
         btn.classList.add('mode-file', 'active');
-        lbl.textContent = 'FILE READY';
-        $('#recOverlay').classList.add('show');
-        toast('drop an audio file to start');
+        if (state.file) {
+          // File already loaded — keep the compact widget visible and
+          // (re)start playback. Don't show the full drop-zone overlay.
+          lbl.textContent = 'FILE PLAYING';
+          $('#recOverlay').classList.add('show');
+          overlay.dataset.state = 'busy';
+          overlay.classList.add('compact');
+          const dropEl = $('#overlayDrop'); const busyEl = $('#overlayBusy');
+          if (dropEl) dropEl.style.display = 'none';
+          if (busyEl) busyEl.style.display = '';
+          // If playback already finished or errored, restart it.
+          if ($('#fpStatus').classList.contains('done') || $('#fpStatus').classList.contains('error')) {
+            $('#fpBarFill').classList.remove('done');
+            setFileStatus('streaming', 'streaming');
+          }
+          playFileFromState();
+        } else {
+          lbl.textContent = 'FILE READY';
+          $('#recOverlay').classList.add('show');
+          overlay.dataset.state = 'idle';
+          overlay.classList.remove('compact');
+          const dropEl = $('#overlayDrop'); const busyEl = $('#overlayBusy');
+          if (dropEl) dropEl.style.display = '';
+          if (busyEl) busyEl.style.display = 'none';
+          toast('drop a clip or click browse');
+        }
       } else if (mode === 'synthetic') {
         btn.classList.add('mode-synthetic', 'active');
         lbl.textContent = 'SYNTH';
         pushSynthetic();
       } else {
         lbl.textContent = 'IDLE';
+        // Hide file overlay when leaving File mode (e.g. via Stop).
+        $('#recOverlay').classList.remove('show');
       }
       // Update Stop button availability
       const stopBtn = $('#recStop');
@@ -2849,13 +3092,6 @@
             pushIngressLog({ source: 'mic', seq, bytes: data.pcm.byteLength });
           }
         };
-
-    // Push one entry into the audio-ingress ring buffer (max 50).
-    function pushIngressLog(entry) {
-      state.ingressLog.push({ ...entry, t: Date.now() });
-      if (state.ingressLog.length > 50) state.ingressLog.shift();
-      if (state.selectedStage === 'audio-ingress') refreshInspectorExtras();
-    }
       } catch (e) {
         toast('mic error: ' + e.message);
         setRecMode(null);
@@ -2877,44 +3113,331 @@
       return btoa(bin);
     }
 
+    // Push one entry into the audio-ingress ring buffer (max 50).
+    // Lives at script-level (not inside startMic's try block) so it is
+    // visible to file playback and synthetic generators.
+    function pushIngressLog(entry) {
+      state.ingressLog.push({ ...entry, t: Date.now() });
+      if (state.ingressLog.length > 50) state.ingressLog.shift();
+      if (state.selectedStage === 'audio-ingress') refreshInspectorExtras();
+    }
+
     /* ──────────────────────────────────────────────────────────────
        File playback — drop or browse, decode, stream as PCM chunks
        ────────────────────────────────────────────────────────────── */
     function stopFilePlayback() {
-      $('#recOverlay').classList.remove('show');
+      state.filePlayAbort = true;       // halt the streaming loop
+      state.filePaused = false;
       if (state.fileWs) { try { state.fileWs.close(); } catch (e) {} state.fileWs = null; }
       if (state.fileSource) { try { state.fileSource.stop(); } catch (e) {} state.fileSource = null; }
-      state.filePaused = false;
+    }
+
+    // ── File playback: a self-contained state machine ──
+    //   idle → (file picked) → preview → (play) → streaming → done
+    //   any state → (close/cancel) → idle
+    function setOverlayState(s) {
+      const overlay = $('#recOverlay');
+      overlay.dataset.state = s;
+      const drop  = $('#overlayDrop');
+      const busy  = $('#overlayBusy');
+      if (s === 'busy') {
+        drop.style.display = 'none';
+        busy.style.display = '';
+        overlay.classList.add('compact');
+      } else {
+        drop.style.display = '';
+        busy.style.display = 'none';
+        overlay.classList.remove('compact');
+      }
+    }
+    function setFileStatus(label, cls) {
+      const el = $('#fpStatus');
+      el.classList.remove('streaming', 'paused', 'done', 'error');
+      if (cls) el.classList.add(cls);
+      $('#fpStatusText').textContent = label;
+    }
+    function fmtTime(s) {
+      s = Math.max(0, Math.floor(s));
+      const m = Math.floor(s / 60);
+      const ss = String(s % 60).padStart(2, '0');
+      return m + ':' + ss;
+    }
+
+    // Downmix + resample to 16 kHz mono. Deepgram's connect is fixed to
+    // 16 kHz linear16; sending audio at any other rate makes the API
+    // mis-time the samples and return no useful transcripts.
+    // OfflineAudioContext does proper bandlimited resampling (sinc
+    // interpolation internally) which preserves speech intelligibility
+    // much better than naive decimation. If the file is already 16 kHz
+    // mono we skip the resample step entirely.
+    async function toMono16k(decoded) {
+      const targetRate = 16000;
+      if (decoded.sampleRate === targetRate) {
+        return decoded.numberOfChannels > 1
+          ? mixToMono(decoded)
+          : decoded.getChannelData(0);
+      }
+      const targetLen = Math.max(1, Math.ceil(decoded.duration * targetRate));
+      const offline = new OfflineAudioContext(1, targetLen, targetRate);
+      const src = offline.createBufferSource();
+      src.buffer = decoded;
+      src.connect(offline.destination);
+      src.start(0);
+      const rendered = await offline.startRendering();
+      return rendered.getChannelData(0);
     }
 
     async function startFilePlayback(file) {
-      $('#recOverlay').classList.remove('show');
-      logEvent({ type: 'audio', stage: 'ai', msg: 'file selected · ' + file.name + ' · ' + (file.size / 1024).toFixed(1) + 'kb' });
+      logEvent({ type: 'audio', stage: 'ai', msg: 'file selected · ' + file.name + ' · ' + (file.size / 1024).toFixed(1) + 'kb · ' + (file.type || 'unknown') });
       try {
+        // Decode + show preview
         const buf = await file.arrayBuffer();
-        const ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
-        const decoded = await ctx.decodeAudioData(buf);
-        ctx.close();
+        // Probe sample rate by trying to decode at the native rate first.
+        // Many browsers ignore `sampleRate` on AudioContext, so decode
+        // with a permissive context and report the real rate.
+        const probeCtx = new (window.AudioContext || window.webkitAudioContext)();
+        let decoded;
+        try {
+          decoded = await probeCtx.decodeAudioData(buf.slice(0));
+        } catch (decodeErr) {
+          probeCtx.close().catch(() => {});
+          throw new Error('decode failed — try WAV, MP3, OGG, FLAC, or M4A. (' + decodeErr.message + ')');
+        }
+        probeCtx.close().catch(() => {});
 
-        // Convert to mono PCM16
-        const mono = decoded.numberOfChannels > 1
-          ? mixToMono(decoded)
-          : decoded.getChannelData(0);
+        // Always resample to 16 kHz mono before PCM16 quantization.
+        // This is the rate Deepgram's `connect_kwargs` is locked to
+        // (`sample_rate=16000` in DeepgramSttService); sending at the
+        // file's native rate (often 44.1/48 kHz) caused Deepgram to
+        // mis-time the samples and produce empty transcripts.
+        const mono = await toMono16k(decoded);
         const pcm = floatToPCM16(mono);
 
-        // Open WS
-        const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-        const ws = new WebSocket(proto + '://' + location.host + '/api/v1/sessions/' + encodeURIComponent(state.sessionId) + '/audio');
-        state.fileWs = ws;
-        ws.onopen = () => {
-          logEvent({ type: 'audio', stage: 'ai', msg: 'file WS connected · streaming' });
-          streamFileChunks(ws, pcm);
+        state.file = {
+          name: file.name,
+          size: file.size,
+          type: file.type || 'audio/*',
+          duration_s: mono.length / 16000,
+          sample_rate: 16000,
+          channels: 1,
+          pcm,
+          chunkCount: Math.ceil(pcm.length / 1600),
         };
-        ws.onclose = () => logEvent({ type: 'audio', stage: 'ai', msg: 'file WS closed' });
+        renderFilePreview();
+        setOverlayState('busy');
+        setFileStatus('ready', '');
+        // Auto-start playback
+        await playFileFromState();
       } catch (e) {
-        toast('file decode error: ' + e.message);
-        setRecMode(null);
+        toast('file error: ' + e.message);
+        logEvent({ type: 'audio', stage: 'ai', msg: 'file error · ' + e.message });
+        setFileStatus('error', 'error');
       }
+    }
+
+    function renderFilePreview() {
+      const f = state.file;
+      if (!f) return;
+      $('#fpName').textContent = f.name;
+      const sizeStr = f.size > 1024 * 1024
+        ? (f.size / (1024 * 1024)).toFixed(1) + ' MB'
+        : (f.size / 1024).toFixed(0) + ' KB';
+      $('#fpMeta').innerHTML =
+        '<span><span class="k">size</span>' + sizeStr + '</span>' +
+        '<span><span class="k">duration</span>' + fmtTime(f.duration_s) + '</span>' +
+        '<span><span class="k">rate</span>' + (f.sample_rate / 1000).toFixed(1) + 'kHz</span>' +
+        '<span><span class="k">channels</span>' + f.channels + '</span>' +
+        '<span><span class="k">chunks</span>' + f.chunkCount + '</span>';
+      $('#fpTotal').textContent = fmtTime(f.duration_s);
+      $('#fpNow').textContent = '0:00';
+      $('#fpBarFill').style.width = '0%';
+      $('#fpBarFill').classList.remove('done');
+      $('#fpChunks').textContent = '0';
+    }
+
+    async function playFileFromState() {
+      const f = state.file;
+      if (!f) return;
+      // Re-entrancy guard: refuse if a playback is already in flight
+      // (OPEN or CONNECTING). Allow restart from CLOSED.
+      if (state.fileWs && state.fileWs.readyState <= 1) {
+        logEvent({ type: 'audio', stage: 'ai', msg: 'playFileFromState refused · ws already ' + state.fileWs.readyState });
+        return;
+      }
+
+      // Open the audio-ingress WS. We don't wait for onopen — browsers
+      // buffer `ws.send` calls in CONNECTING state, so the loop can
+      // start immediately and chunks flow as soon as the socket opens.
+      // This matches the proven live-mic path.
+      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+      let ws;
+      try {
+        ws = new WebSocket(proto + '://' + location.host + '/api/v1/sessions/' + encodeURIComponent(state.sessionId) + '/audio');
+      } catch (e) {
+        toast('WS error: ' + e.message);
+        setFileStatus('ws failed', 'error');
+        return;
+      }
+      state.fileWs = ws;
+      state.filePlayAbort = false;
+      state.filePaused = false;
+      $('#fpPlay').disabled = true;
+      $('#fpPause').disabled = false;
+      setFileStatus('streaming', 'streaming');
+
+      ws.onopen  = () => { logEvent({ type: 'audio', stage: 'ai', msg: 'file WS connected · streaming ' + f.name }); };
+      ws.onerror = (e) => { logEvent({ type: 'audio', stage: 'ai', msg: 'file WS error · ' + (e && e.message || 'unknown') }); };
+      ws.onclose = (ev) => {
+        const code = ev && ev.code != null ? ev.code : '?';
+        const reason = ev && ev.reason ? ' · ' + ev.reason : '';
+        logEvent({ type: 'audio', stage: 'ai', msg: 'file WS closed · code=' + code + reason });
+        if (!state.filePlayAbort && state.filePlayAbort !== true) {
+          // Mid-stream close — surface it; loop will see readyState!=1.
+          if ($('#fpStatus') && !$('#fpStatus').classList.contains('done')) {
+            setFileStatus('disconnected', 'error');
+            $('#fpPlay').disabled = false;
+            $('#fpPause').disabled = true;
+          }
+        }
+      };
+
+      // Start the streaming loop immediately. The browser buffers sends
+      // while ws.readyState === CONNECTING (0), and rejects them when
+      // CLOSED (3) — we catch and abort.
+      streamFileChunks(ws, f.pcm, f.sample_rate).then(() => {
+        // Close the ingress WS so subsequent Play clicks open a fresh
+        // socket (and the re-entrancy guard at the top doesn't refuse).
+        // Keep the file preview visible so the user can replay.
+        try { ws.close(1000, 'playback finished'); } catch (e) {}
+        state.fileWs = null;
+        $('#fpPlay').disabled = false;
+        $('#fpPause').disabled = true;
+        if ($('#fpStatus') && $('#fpStatus').classList.contains('done')) {
+          $('#fpBarFill').classList.add('done');
+        }
+      });
+    }
+
+    async function streamFileChunks(ws, pcm, sampleRate) {
+      const chunkSamples = 1600; // 100ms at 16kHz — pace regardless of source rate
+      const speaker = 'SPEAKER_00';
+
+      // Wait for the WS to reach OPEN. The browser throws InvalidStateError
+      // if you `send()` while CONNECTING (it does NOT buffer), so we must
+      // gate every send on readyState === 1 (OPEN). If the WS errors or
+      // closes before opening, bail.
+      if (ws.readyState === 0) {
+        await new Promise((resolve, reject) => {
+          const t = setTimeout(() => {
+            ws.removeEventListener('open', onOpen);
+            ws.removeEventListener('error', onErr);
+            ws.removeEventListener('close', onClose);
+            reject(new Error('WS open timed out after 5s'));
+          }, 5000);
+          function onOpen()  { clearTimeout(t); ws.removeEventListener('error', onErr);  ws.removeEventListener('close', onClose); resolve(); }
+          function onErr(e)  { clearTimeout(t); ws.removeEventListener('open', onOpen); ws.removeEventListener('close', onClose); reject(new Error('WS error before open: ' + (e && e.message || 'unknown'))); }
+          function onClose() { clearTimeout(t); ws.removeEventListener('open', onOpen); ws.removeEventListener('error', onErr);  reject(new Error('WS closed before open (code=' + ws.readyState + ')')); }
+          ws.addEventListener('open', onOpen,  { once: true });
+          ws.addEventListener('error', onErr,  { once: true });
+          ws.addEventListener('close', onClose, { once: true });
+        });
+      }
+      if (ws.readyState !== 1) {
+        throw new Error('WS not open after wait (readyState=' + ws.readyState + ')');
+      }
+      const total = pcm.length;
+      let seq = 0;
+      const startWall = Date.now();
+      let firstSendWall = null;
+
+      for (let i = 0; i < total; i += chunkSamples) {
+        if (state.filePlayAbort) break;
+        // Allow pause
+        while (state.filePaused && !state.filePlayAbort) {
+          await new Promise(r => setTimeout(r, 50));
+        }
+        const slice = pcm.subarray(i, Math.min(i + chunkSamples, total));
+        const bytes = new Uint8Array(slice.buffer, slice.byteOffset, slice.byteLength);
+        const b64 = bytesToB64(bytes);
+        const isFinal = (i + chunkSamples) >= total;
+        const msg = {
+          session_id: state.sessionId,
+          speaker,
+          seq: seq,
+          audio_b64: b64,
+          sample_rate: sampleRate,
+          is_final: isFinal,
+        };
+
+        // Send — gate on OPEN. The browser throws InvalidStateError on
+        // send while CONNECTING (it does NOT buffer), and on CLOSING/
+        // CLOSED. The await above ensures we reach this point in OPEN;
+        // a mid-stream close flips readyState to 3 and the next loop
+        // iteration's check below catches that.
+        if (ws.readyState !== 1) {
+          logEvent({ type: 'audio', stage: 'ai', msg: 'file playback: WS not open before send #' + seq + ' (readyState=' + ws.readyState + ')' });
+          break;
+        }
+        try {
+          ws.send(JSON.stringify(msg));
+          if (firstSendWall == null) firstSendWall = Date.now();
+        } catch (e) {
+          logEvent({ type: 'audio', stage: 'ai', msg: 'send failed at #' + seq + ' · ' + e.message + ' · readyState=' + ws.readyState });
+          break;
+        }
+        seq++;
+
+        // RMS for VU meter + ingress sparkline — mirrors live mic UX.
+        let sumSq = 0;
+        for (let k = 0; k < slice.length; k++) { const v = slice[k]; sumSq += v * v; }
+        const rms = Math.sqrt(sumSq / Math.max(1, slice.length)) / 32768;
+        const vu = Math.min(100, Math.round(rms * 200));
+        const vuEl = $('#vuFill'); if (vuEl) vuEl.style.width = vu + '%';
+        const nowPerf = performance.now();
+        state.rmsHistory.push({ t: nowPerf, v: rms });
+        while (state.rmsHistory.length && nowPerf - state.rmsHistory[0].t > 10000) state.rmsHistory.shift();
+
+        pushIngressLog({ source: 'file', seq, bytes: slice.byteLength, final: isFinal });
+        if (seq === 1 || seq % 10 === 0 || isFinal) {
+          logEvent({ type: 'audio', stage: 'ai', msg: 'file chunk #' + seq + ' · ' + (slice.length / (sampleRate / 1000)).toFixed(0) + 'ms' + (isFinal ? ' · FINAL' : ''), payload: msg });
+        }
+
+        // Progress UI
+        const elapsedAudio = i / sampleRate + slice.length / sampleRate;
+        const elapsedWall = (Date.now() - startWall) / 1000;
+        $('#fpNow').textContent = fmtTime(elapsedAudio);
+        $('#fpChunks').textContent = String(seq);
+        const pct = Math.min(100, ((i + slice.length) / total) * 100);
+        $('#fpBarFill').style.width = pct.toFixed(1) + '%';
+
+        // Pace chunks to realtime (100ms per chunk). Skip pacing when
+        // paused (the pause loop above handles resumption).
+        if (!state.filePaused) {
+          const desired = (seq * 100) - elapsedWall * 1000;
+          await new Promise(r => setTimeout(r, Math.max(0, desired)));
+        }
+      }
+
+      // Status transitions — driven by what actually happened.
+      if (state.filePlayAbort) {
+        logEvent({ type: 'audio', stage: 'ai', msg: 'file playback aborted at chunk #' + seq });
+        setFileStatus('aborted', 'paused');
+      } else if (isFinalReached(total, seq, chunkSamples)) {
+        logEvent({ type: 'audio', stage: 'ai', msg: 'file playback complete · ' + seq + ' chunks · ' + fmtTime(total / sampleRate) });
+        setFileStatus('done', 'done');
+      } else if (ws.readyState === 3) {
+        logEvent({ type: 'audio', stage: 'ai', msg: 'file playback stopped: WS closed at chunk #' + seq });
+        setFileStatus('disconnected', 'error');
+      } else {
+        logEvent({ type: 'audio', stage: 'ai', msg: 'file playback stopped at chunk #' + seq });
+        setFileStatus('stopped', 'paused');
+      }
+      // Don't auto-close the overlay — leave the preview visible so
+      // the user can replay or close. Tearing down recMode happens only
+      // when the user clicks ✕ Close.
+    }
+    function isFinalReached(total, seq, chunkSamples) {
+      return seq > 0 && seq * chunkSamples >= total - chunkSamples;
     }
 
     function mixToMono(audio) {
@@ -2938,53 +3461,94 @@
       return out;
     }
 
-    async function streamFileChunks(ws, pcm) {
-      const chunkSamples = 1600; // 100ms at 16kHz
-      const speaker = 'SPEAKER_00';
-      let seq = 0;
-      for (let i = 0; i < pcm.length; i += chunkSamples) {
-        if (ws.readyState !== 1) break;
-        const slice = pcm.subarray(i, Math.min(i + chunkSamples, pcm.length));
-        const bytes = new Uint8Array(slice.buffer, slice.byteOffset, slice.byteLength);
-        const b64 = bytesToB64(bytes);
-        const isFinal = (i + chunkSamples) >= pcm.length;
-        const msg = {
-          session_id: state.sessionId,
-          speaker,
-          seq: seq++,
-          audio_b64: b64,
-          sample_rate: 16000,
-          is_final,
-        };
-        ws.send(JSON.stringify(msg));
-        if (seq % 10 === 0 || isFinal) {
-          logEvent({ type: 'audio', stage: 'ai', msg: 'file chunk #' + seq + ' · ' + (slice.length / 16).toFixed(0) + 'ms' + (isFinal ? ' · FINAL' : ''), payload: msg });
-        }
-        pushIngressLog({ source: 'file', seq, bytes: slice.byteLength, final: isFinal });
-        // Pace to roughly realtime
-        await new Promise(r => setTimeout(r, 100));
-      }
-      logEvent({ type: 'audio', stage: 'ai', msg: 'file playback complete · ' + seq + ' chunks' });
-      setTimeout(() => setRecMode(null), 1500);
+    /* ──────────────────────────────────────────────────────────────
+       File upload UX — drop zone (click+browse) + file preview player
+       ────────────────────────────────────────────────────────────── */
+    const overlay = $('#recOverlay');
+    const filePicker = $('#filePicker');
+
+    function isAudioFile(f) {
+      if (!f) return false;
+      if (f.type && f.type.startsWith('audio/')) return true;
+      return /\.(wav|mp3|ogg|flac|m4a|aac|opus|webm)$/i.test(f.name);
     }
 
-    /* Drag & drop on overlay */
-    const overlay = $('#recOverlay');
-    document.body.addEventListener('dragover', (e) => {
-      if (state.recMode === 'file') {
-        e.preventDefault();
-        overlay.classList.add('show');
+    // Click anywhere on the drop zone → open the file picker.
+    $('#overlayDrop').addEventListener('click', () => filePicker.click());
+    $('#browseBtn').addEventListener('click', (e) => { e.stopPropagation(); filePicker.click(); });
+
+    filePicker.addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      // Clear so picking the same file twice still fires `change`.
+      filePicker.value = '';
+      if (!file) return;
+      if (!isAudioFile(file)) { toast('not an audio file: ' + file.name); return; }
+      // Auto-switch to file mode if we're not already there
+      if (state.recMode !== 'file') setRecMode('file');
+      startFilePlayback(file);
+    });
+
+    // File-preview playback controls
+    $('#fpPlay').addEventListener('click', () => {
+      const f = state.file;
+      if (!f) return;
+      // If we already finished, reset progress and replay
+      if ($('#fpStatus').classList.contains('done') || $('#fpStatus').classList.contains('error')) {
+        $('#fpBarFill').classList.remove('done');
       }
+      playFileFromState();
     });
-    document.body.addEventListener('dragleave', (e) => {
-      if (e.relatedTarget == null) overlay.classList.remove('show');
+    $('#fpPause').addEventListener('click', () => {
+      state.filePaused = !state.filePaused;
+      $('#fpPause').innerHTML = state.filePaused ? '▶ Resume' : '⏸ Pause';
+      setFileStatus(state.filePaused ? 'paused' : 'streaming', state.filePaused ? 'paused' : 'streaming');
     });
-    document.body.addEventListener('drop', (e) => {
-      if (state.recMode !== 'file') return;
+    $('#fpCancel').addEventListener('click', () => {
+      stopFilePlayback();
+      setRecMode(null);
+      setOverlayState('idle');
+      state.file = null;
+      state.rmsHistory = [];
+      const vuEl = $('#vuFill'); if (vuEl) vuEl.style.width = '0%';
+      $('#recOverlay').classList.remove('show');
+      overlay.classList.remove('compact');
+    });
+
+    // Always-on drag-drop: even outside file mode, dropping a file on
+    // the page kicks off playback. UX is much better than gating on a
+    // mode that the user might forget to enter first.
+    let dragDepth = 0;
+    document.addEventListener('dragenter', (e) => {
+      if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+      dragDepth++;
+      overlay.classList.add('show');
+      overlay.classList.add('drag');
+      if (state.recMode !== 'file') setRecMode('file');
+    });
+    document.addEventListener('dragover', (e) => {
+      if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
       e.preventDefault();
-      const file = e.dataTransfer.files[0];
-      if (file) startFilePlayback(file);
     });
+    document.addEventListener('dragleave', (e) => {
+      if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) overlay.classList.remove('drag');
+    });
+    document.addEventListener('drop', (e) => {
+      if (!e.dataTransfer || !e.dataTransfer.files.length) return;
+      e.preventDefault();
+      dragDepth = 0;
+      overlay.classList.remove('drag');
+      const file = e.dataTransfer.files[0];
+      if (!isAudioFile(file)) { toast('not an audio file: ' + file.name); return; }
+      if (state.recMode !== 'file') setRecMode('file');
+      startFilePlayback(file);
+    });
+
+    // Initialise overlay to drop zone whenever File mode is entered
+    const _origSetRecMode = setRecMode;
+    // We can't rebind setRecMode, but we can listen for mode changes via
+    // the DOM: when `.mode-file` is added to the rec button, reset the overlay.
 
     /* ──────────────────────────────────────────────────────────────
        Synthetic push — POST /api/v1/test/push

@@ -63,7 +63,7 @@ class SttSettings(BaseSettings):
     # (Trigger B). BATCH_VAD selects the VAD impl; BATCH_ENGINE selects
     # the STT impl. NoopEngine/NoopVad are the no-network defaults for
     # offline development and unit tests.
-    BATCH_VAD: str = "webrtcvad"  # webrtcvad | noop
+    BATCH_VAD: str = "webrtcvad"  # webrtcvad | silero | noop
     BATCH_ENGINE: str = "openai-whisper"  # openai-whisper | gemini | noop | mock
     BATCH_API_KEY: str = ""  # shared by whisper + gemini
     BATCH_BASE_URL: str = "https://api.openai.com/v1"  # whisper only
@@ -74,6 +74,7 @@ class SttSettings(BaseSettings):
     BATCH_OVERLAP_MS: int = 1500
     BATCH_SILENCE_MS: int = 500
     BATCH_VAD_AGGRESSIVENESS: int = 2  # webrtcvad only (0-3)
+    BATCH_VAD_SILERO_THRESHOLD: float = 0.5  # speech probability threshold (0.0-1.0); silero only
     BATCH_TIMEOUT_S: float = 30.0
     BATCH_MOCK_SCRIPTS: str = ""  # comma-separated scripts for MockEngine
 

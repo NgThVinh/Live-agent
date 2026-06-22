@@ -84,13 +84,21 @@ class MemoryStore:
     # -------- writes --------
 
     async def append_transcript(self, seg: TranscriptSegment) -> int:
-        """Append a final transcript segment to short-term memory.
+        """Append a broker-published transcript turn to short-term memory.
 
-        Returns the new per-session turn counter. Callers can use this
-        to decide whether to trigger summarization.
+        Every message on `topic_transcript.*` is a final stitched
+        turn (the `SpeakerTurnBuffer` is the sole broker publisher
+        and emits exactly once per speaker window on `kind="final"`
+        or session-end flush). Broker-published segments arrive with
+        `kind=None` — that is the contract; we do NOT filter on
+        `kind` here. The pre-refactor implementation filtered on
+        `seg.kind == "final"`, which silently dropped every
+        broker-path segment after the buffer refactor and starved
+        the Memory tab.
+
+        Returns the new per-session turn counter. Callers can use
+        this to decide whether to trigger summarization.
         """
-        if seg.kind != "final":
-            return self._turn_counter[seg.session_id]
         turn = ShortTermTurn(
             session_id=seg.session_id,
             speaker=seg.speaker,

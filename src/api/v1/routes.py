@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 from src.logger import logger
 from src.memory import MemoryStore
 from src.pubsub import MessageBroker
+from src.workers.stt_worker import SttWorker
 
 router = APIRouter(tags=["v1"])
 
@@ -41,3 +42,40 @@ async def list_sessions(request: Request) -> dict[str, list[str]]:
     """Return session ids we currently hold memory for."""
     memory: MemoryStore = request.app.state.worker_manager.memory
     return {"sessions": list(memory._short.keys())}  # noqa: SLF001 (introspection)
+
+
+@router.get("/sessions/{session_id}/stt-buffer")
+async def get_stt_buffer(request: Request, session_id: str) -> dict[str, object]:
+    """Inspect the per-speaker STT turn buffer for one session.
+
+    Returns the pending partials currently buffered for `(session_id,
+    speaker)` pairs — these are the `kind="partial"` segments that the
+    `SpeakerTurnBuffer` is stitching together until the matching final
+    arrives. Each entry is read-only and reflects a snapshot at request
+    time; consumers (debug UI) should poll this endpoint at ~500 ms
+    while the STT stage is selected.
+
+    Returns an empty list (and `exists: false`) when no STT worker has
+    been spun up yet for this session — i.e. no audio chunks have been
+    ingested.
+    """
+    manager = request.app.state.worker_manager
+    stt_worker: SttWorker | None = manager._stt_workers.get(session_id)  # noqa: SLF001
+    if stt_worker is None:
+        return {
+            "session_id": session_id,
+            "exists": False,
+            "running": False,
+            "last_activity_age_s": None,
+            "counters": {},
+            "entries": [],
+        }
+    snap = stt_worker.snapshot()
+    return {
+        "session_id": session_id,
+        "exists": True,
+        "running": snap.get("running", False),
+        "last_activity_age_s": snap.get("last_activity_age_s"),
+        "counters": snap.get("counters", {}),
+        "entries": stt_worker._turn_buffer.snapshot(session_id),  # noqa: SLF001
+    }

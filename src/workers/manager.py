@@ -113,7 +113,8 @@ class WorkerManager:
             if alive:
                 logger.debug(
                     "ensure_stt_for session={} reuse existing worker alive={}",
-                    session_id, alive,
+                    session_id,
+                    alive,
                 )
                 return existing
             logger.warning(
@@ -138,19 +139,13 @@ class WorkerManager:
         `clear_session_telemetry` — which the WS handler also calls.
         """
         if invalid:
-            self._audio_chunks_invalid[session_id] = (
-                self._audio_chunks_invalid.get(session_id, 0) + 1
-            )
+            self._audio_chunks_invalid[session_id] = self._audio_chunks_invalid.get(session_id, 0) + 1
         else:
-            self._audio_chunks_received[session_id] = (
-                self._audio_chunks_received.get(session_id, 0) + 1
-            )
+            self._audio_chunks_received[session_id] = self._audio_chunks_received.get(session_id, 0) + 1
 
     def attach_ingest_client(self, session_id: str) -> None:
         """Track an active ingress WS for `session_id`."""
-        self._audio_ingest_clients[session_id] = (
-            self._audio_ingest_clients.get(session_id, 0) + 1
-        )
+        self._audio_ingest_clients[session_id] = self._audio_ingest_clients.get(session_id, 0) + 1
 
     def detach_ingest_client(self, session_id: str) -> None:
         cur = self._audio_ingest_clients.get(session_id, 0)
@@ -186,6 +181,9 @@ class WorkerManager:
 
         Used by `/api/v1/status` so the dashboard can show which
         transcription engine is handling the chunks — and which model.
+        Batch STT services also surface their VAD backend (e.g. `silero`
+        with threshold) so operators can confirm the active segmentation
+        strategy at a glance.
         """
         cls = type(self.stt).__name__
         # Map concrete class names to a short label.
@@ -199,4 +197,20 @@ class WorkerManager:
         for attr in ("model", "language", "sample_rate", "encoding"):
             if hasattr(self.stt, attr):
                 info[attr] = getattr(self.stt, attr)
+        # Batch STT carries its VAD on a `vad` property. Surface the impl
+        # name + threshold so the operator console shows what's segmenting
+        # the audio.
+        if hasattr(self.stt, "vad"):
+            vad_obj = self.stt.vad
+            vad_cls = type(vad_obj).__name__
+            vad_provider = {
+                "WebRtcVad": "webrtcvad",
+                "SileroVad": "silero",
+                "NoopVad": "noop",
+            }.get(vad_cls, vad_cls)
+            info["vad"] = vad_provider
+            # Surface the silero threshold when applicable so operators
+            # can confirm tuning without grepping .env.
+            if hasattr(vad_obj, "_threshold"):
+                info["vad_threshold"] = vad_obj._threshold
         return info
