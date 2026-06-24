@@ -145,6 +145,9 @@ class SessionBridge:
         # callers await readiness without polling internals.
         self._ready = asyncio.Event()
         self._track_cb: Any = None
+        # Activity counters surfaced via `snapshot()` for the dashboard.
+        self._room_connected = False
+        self._frames_received = 0
 
     @classmethod
     async def create(
@@ -187,6 +190,7 @@ class SessionBridge:
             await self._room.connect(
                 self._url, self._token, options=self._room_options or RoomOptions()
             )
+            self._room_connected = True
             logger.info("SessionBridge connected to room={}", self._session_id)
 
         # Wire the adapter. It is the only consumer of the RecognizeStream
@@ -285,6 +289,7 @@ class SessionBridge:
             iterator = self._audio_stream_factory(track)
             async for event in iterator:
                 frame = event.frame
+                self._frames_received += 1
                 self._stream.push_frame(frame)
         except asyncio.CancelledError:
             raise
@@ -299,3 +304,27 @@ class SessionBridge:
     async def wait_ready(self) -> None:
         """Block until `start()` has connected + registered the handler."""
         await self._ready.wait()
+
+    def snapshot(self) -> dict[str, object]:
+        """Read-only activity snapshot for the dashboard.
+
+        Returned fields:
+          * `room_connected` — `True` once `room.connect()` resolved
+            successfully in `start()`.
+          * `audio_frames_received` — counter incremented for every
+            `AudioFrame` pushed into the `RecognizeStream` across all
+            subscribed tracks.
+          * `recognize_stream_alive` — `True` while the adapter task is
+            still running (i.e. the stream is being drained and events
+            can still surface).
+          * `closed` — `True` once `aclose()` has been entered.
+        """
+        return {
+            "room_connected": self._room_connected,
+            "audio_frames_received": self._frames_received,
+            "recognize_stream_alive": (
+                self._adapter_task is not None
+                and not self._adapter_task.done()
+            ),
+            "closed": self._closed,
+        }

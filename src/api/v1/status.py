@@ -69,10 +69,17 @@ async def get_status(request: Request) -> dict[str, Any]:
     ]
 
     # ---- LiveKit pipeline ----
+    sessions = []
+    for sid in livekit_manager.active_sessions():
+        bridge = livekit_manager.get(sid)
+        snap: dict[str, Any] = {"session_id": sid}
+        if bridge is not None:
+            snap["bridge"] = bridge.snapshot()
+        sessions.append(snap)
     livekit_info: dict[str, Any] = {
         "configured": bool(settings.livekit.API_KEY and settings.livekit.API_SECRET),
         "url": settings.livekit.URL,
-        "active_sessions": livekit_manager.active_sessions(),
+        "sessions": sessions,
     }
 
     workers_info: dict[str, Any] = {"global": global_workers}

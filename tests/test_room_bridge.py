@@ -223,6 +223,77 @@ async def test_multiple_tracks_share_one_recognize_stream() -> None:
     await broker.stop()
 
 
+class _AsyncBlockingStream:
+    """RecognizeStream stand-in that never yields and supports `aclose`.
+
+    The bridge uses this when the test only cares about `snapshot()`
+    activity counters and lifecycle — not about adapter events.
+    """
+
+    def __init__(self) -> None:
+        self.end_input_called = False
+        self.pushed: list[Any] = []
+
+    def push_frame(self, frame: Any) -> None:
+        self.pushed.append(frame)
+
+    def end_input(self) -> None:
+        self.end_input_called = True
+
+    async def aclose(self) -> None:
+        return None
+
+    def __aiter__(self) -> "_AsyncBlockingStream":
+        return self
+
+    async def __anext__(self):
+        # Block forever; the bridge will cancel this task in aclose.
+        await asyncio.Future()
+
+
+async def test_snapshot_reports_pipeline_activity() -> None:
+    """`snapshot()` exposes room_connected, audio_frames_received,
+    recognize_stream_alive, and closed for the dashboard."""
+    room = _FakeRoom()
+    stream = _AsyncBlockingStream()
+    factory = _FakeAudioStreamFactory(
+        frame_batches=[[_silence_frame(), _silence_frame(), _silence_frame()]],
+    )
+    broker = MemoryBroker()
+    await broker.start()
+    bridge = await _make_bridge(
+        room, stream, factory, broker, lambda *_a, **_k: None
+    )
+    # Mark room connected manually so `snapshot()` reflects it (the
+    # real `start()` path only sets this after `room.connect()` succeeds;
+    # in tests without a URL/token the connect path is skipped).
+    bridge._room_connected = True  # type: ignore[attr-defined]
+    await bridge.start()
+
+    # Before any track: 0 frames, room_connected should reflect start().
+    snap0 = bridge.snapshot()
+    assert snap0["room_connected"] is True
+    assert snap0["audio_frames_received"] == 0
+    assert snap0["closed"] is False
+    assert snap0["recognize_stream_alive"] is True
+
+    room.emit_track_subscribed(track=_FakeRemoteAudioTrack())
+    for _ in range(50):
+        if bridge.snapshot()["audio_frames_received"] >= 3:
+            break
+        await asyncio.sleep(0.01)
+
+    snap1 = bridge.snapshot()
+    assert snap1["audio_frames_received"] == 3
+    assert snap1["recognize_stream_alive"] is True
+
+    await bridge.aclose()
+    snap2 = bridge.snapshot()
+    assert snap2["closed"] is True
+    assert snap2["recognize_stream_alive"] is False
+    await broker.stop()
+
+
 async def test_non_audio_tracks_are_ignored() -> None:
     """Only `RemoteAudioTrack` instances should be forwarded."""
 
