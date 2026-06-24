@@ -2,14 +2,13 @@
 
 `POST /api/v1/test/upload-audio` accepts a base64 audio blob (any
 container `wave.open` understands — currently WAV; MP3/OGG/FLAC
-decoding requires `pydub`, see fallback below) and pushes it through
-`audio_stream.<session_id>` as a sequence of `AudioChunk`s, paced by
-`pace_ms` per chunk.
+decoding requires `pydub`, see fallback below) and publishes it through
+the LiveKit room for the given session, sliced into `chunk_ms` PCM
+frames and paced by `pace_ms` per chunk.
 
 This is the **server-side** fallback for the operator console's file
-playback. The browser UI does its own decode via
-`AudioContext.decodeAudioData` and bypasses this endpoint — but it's
-useful for:
+playback. The browser UI does its own decode via the LiveKit client
+SDK and bypasses this endpoint — but it's useful for:
 
   * curl-driven demos in CI.
   * Loading a long recording into the pipeline without leaving the
@@ -32,11 +31,10 @@ import base64
 import io
 
 from fastapi import APIRouter, HTTPException, Request
+from livekit.rtc import AudioFrame
 from pydantic import BaseModel, Field
 
 from src.logger import logger
-from src.pubsub import topic_audio
-from src.schemas.audio import AudioChunk
 from src.transcription._wav import iter_pcm_chunks
 
 router = APIRouter(tags=["test"])
@@ -55,8 +53,8 @@ class UploadAudioRequest(BaseModel):
     speaker: str = Field(
         "agent",
         description=(
-            "Raw speaker label for the uploaded audio. Consistent with "
-            "the per-chunk `speaker` field in `AudioChunk` and the mic path."
+            "Raw speaker label for the uploaded audio. Used by the "
+            "role resolver to map to PRACTITIONER / PATIENT."
         ),
     )
     sample_rate: int = Field(
@@ -71,7 +69,7 @@ class UploadAudioRequest(BaseModel):
         description=(
             "Delay between chunks in ms. `pace_ms < chunk_ms` plays the "
             "audio faster than realtime; `pace_ms > chunk_ms` slower. "
-            "`pace_ms == 0` plays as fast as the broker can absorb."
+            "`pace_ms == 0` plays as fast as the publisher can absorb."
         ),
     )
 
@@ -115,64 +113,70 @@ def _decode_to_wav(raw: bytes) -> tuple[bytes, int]:
     return buf.getvalue(), seg.frame_rate
 
 
+def _pcm_to_audio_frame(pcm: bytes, sample_rate: int) -> AudioFrame:
+    """Wrap a slice of 16-bit mono PCM into a LiveKit `AudioFrame`."""
+    samples_per_channel = len(pcm) // 2  # 16-bit = 2 bytes per sample
+    return AudioFrame(
+        pcm,
+        sample_rate=sample_rate,
+        num_channels=1,
+        samples_per_channel=samples_per_channel,
+    )
+
+
 @router.post("/test/upload-audio", response_model=UploadAudioResponse)
 async def test_upload_audio(
     request: Request, body: UploadAudioRequest
 ) -> UploadAudioResponse:
-    manager = request.app.state.worker_manager
-    broker = manager.broker
+    livekit_manager = request.app.state.livekit_manager
 
-    # Lazily start the per-session STT worker the way the real ingress does.
-    # `ensure_stt_for` is async and internally awaits the worker's
-    # `wait_ready` event so the first published chunk cannot be lost.
-    await manager.ensure_stt_for(body.session_id)
+    # Eagerly ensure the bridge so the very first chunk reaches a
+    # subscriber. ensure_publisher also ensures the bridge.
+    await livekit_manager.ensure_session(body.session_id)
+    publisher = await livekit_manager.ensure_publisher(body.session_id)
 
     try:
-        raw = base64.b64decode(body.audio_b64, validate=True)
-    except Exception as e:
-        raise HTTPException(
-            status_code=400, detail=f"Invalid base64: {e}"
-        ) from e
+        try:
+            raw = base64.b64decode(body.audio_b64, validate=True)
+        except Exception as e:
+            raise HTTPException(
+                status_code=400, detail=f"Invalid base64: {e}"
+            ) from e
 
-    if not raw:
-        raise HTTPException(status_code=400, detail="Empty audio payload")
+        if not raw:
+            raise HTTPException(status_code=400, detail="Empty audio payload")
 
-    wav_bytes, src_sample_rate = _decode_to_wav(raw)
-    # `iter_pcm_chunks` reads the WAV header and slices 16-bit PCM into
-    # `chunk_ms`-sized frames. It enforces 16-bit mono.
-    chunks: list[tuple[bytes, bool]] = list(iter_pcm_chunks(wav_bytes, chunk_ms=body.chunk_ms))
-
-    duration_s = sum(
-        body.chunk_ms / 1000.0 for _ in chunks
-    )
-    sample_rate = src_sample_rate if src_sample_rate > 0 else body.sample_rate
-
-    seq = 0
-    for pcm, is_final in chunks:
-        chunk = AudioChunk(
-            session_id=body.session_id,
-            speaker=body.speaker,  # type: ignore[arg-type]
-            seq=seq,
-            audio_b64=base64.b64encode(pcm).decode("ascii"),
-            sample_rate=sample_rate,
-            is_final=is_final,
+        wav_bytes, src_sample_rate = _decode_to_wav(raw)
+        # `iter_pcm_chunks` reads the WAV header and slices 16-bit PCM into
+        # `chunk_ms`-sized frames. It enforces 16-bit mono.
+        chunks: list[tuple[bytes, bool]] = list(
+            iter_pcm_chunks(wav_bytes, chunk_ms=body.chunk_ms)
         )
-        await broker.publish(topic_audio(body.session_id), chunk)
-        seq += 1
-        if body.pace_ms > 0 and not is_final:
-            await asyncio.sleep(body.pace_ms / 1000.0)
 
-    logger.info(
-        "Test upload session={} speaker={} chunks={} duration_s={:.2f} sr={}",
-        body.session_id,
-        body.speaker,
-        seq,
-        duration_s,
-        sample_rate,
-    )
-    return UploadAudioResponse(
-        session_id=body.session_id,
-        duration_s=duration_s,
-        chunks_published=seq,
-        sample_rate=sample_rate,
-    )
+        duration_s = sum(body.chunk_ms / 1000.0 for _ in chunks)
+        sample_rate = src_sample_rate if src_sample_rate > 0 else body.sample_rate
+
+        seq = 0
+        for pcm, is_final in chunks:
+            frame = _pcm_to_audio_frame(pcm, sample_rate)
+            await publisher.push_frame(frame)
+            seq += 1
+            if body.pace_ms > 0 and not is_final:
+                await asyncio.sleep(body.pace_ms / 1000.0)
+
+        logger.info(
+            "Test upload session={} speaker={} chunks={} duration_s={:.2f} sr={}",
+            body.session_id,
+            body.speaker,
+            seq,
+            duration_s,
+            sample_rate,
+        )
+        return UploadAudioResponse(
+            session_id=body.session_id,
+            duration_s=duration_s,
+            chunks_published=seq,
+            sample_rate=sample_rate,
+        )
+    finally:
+        await livekit_manager.release_publisher(body.session_id)
