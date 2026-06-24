@@ -59,9 +59,14 @@ async def _drain(subscription, sink: asyncio.Queue, label: str) -> None:
 async def insight_egress(websocket: WebSocket, session_id: str) -> None:
     manager = websocket.app.state.worker_manager
     broker = manager.broker
+    livekit_manager = websocket.app.state.livekit_manager
 
     await websocket.accept()
     logger.info("Egress opened session={} client={}", session_id, websocket.client)
+
+    # Ensure the LiveKit room is alive and we're subscribed to its
+    # audio. The bridge closes only when the last WS releases.
+    await livekit_manager.ensure_session(session_id)
 
     queue: asyncio.Queue[tuple[str, object]] = asyncio.Queue()
     transcript_sub = broker.subscribe(topic_transcript(session_id))
@@ -167,5 +172,11 @@ async def insight_egress(websocket: WebSocket, session_id: str) -> None:
     for t in (t_task, i_task, f_task, sender_task, watcher_task):
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await t
+
+    # Release the LiveKit bridge refcount. If this was the last
+    # participant, the bridge disconnects from the room.
+    with contextlib.suppress(Exception):
+        await livekit_manager.release_session(session_id)
+
     with contextlib.suppress(Exception):
         await websocket.close()

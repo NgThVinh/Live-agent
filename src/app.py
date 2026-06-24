@@ -19,6 +19,7 @@ from src.api.v1.test_push import router as test_router
 from src.api.v1.test_upload import router as upload_router
 from src.config import settings
 from src.diarization import build_role_mapper
+from src.livekit.room_manager import LiveKitRoomManager
 from src.logger import logger
 from src.memory import MemoryStore
 from src.pubsub import build_broker
@@ -32,7 +33,7 @@ _INDEX_HTML = _STATIC_DIR / "index.html"
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Start the broker + worker fleet, register them on app.state."""
+    """Start the broker + worker fleet + LiveKit room manager, register them on app.state."""
     logger.info("Booting {} v{}", settings.app.PROJECT_NAME, settings.app.VERSION)
 
     broker = build_broker()
@@ -48,21 +49,41 @@ async def lifespan(app: FastAPI):
     )
 
     await manager.start()
+
+    # LiveKit-side wiring. Each per-session bridge is created on
+    # demand by the egress WS / test endpoints via
+    # `LiveKitRoomManager.ensure_session()`. The role resolver is
+    # shared with the legacy `RoleMapper` via the test endpoint's
+    # `set-speaker` override so the existing tests keep working.
+    from src.transcription.role_resolver import RoleResolver
+
+    role_resolver = RoleResolver()
+    livekit_manager = LiveKitRoomManager(
+        url=settings.livekit.URL,
+        api_key=settings.livekit.API_KEY,
+        api_secret=settings.livekit.API_SECRET,
+        broker=broker,
+        role_resolver=role_resolver,
+    )
+
     app.state.worker_manager = manager
     app.state.broker = broker
     app.state.memory = memory
     app.state.role_mapper = role_mapper
+    app.state.livekit_manager = livekit_manager
 
     logger.info(
-        "Ready. broker={} stt={} role_mapper={}",
+        "Ready. broker={} stt={} role_mapper={} livekit_url={}",
         type(broker).__name__,
         type(stt).__name__,
         type(role_mapper).__name__,
+        settings.livekit.URL,
     )
     try:
         yield
     finally:
         logger.info("Shutting down")
+        await livekit_manager.aclose()
         await manager.stop()
 
 
