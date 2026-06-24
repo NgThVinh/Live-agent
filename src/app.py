@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from src.api.v1.egress import router as egress_router
+from src.api.v1.history import router as history_router
 from src.api.v1.livekit_token import router as livekit_token_router
 from src.api.v1.routes import router as v1_router
 from src.api.v1.status import router as status_router
@@ -119,6 +120,7 @@ def _register_routes(app: FastAPI) -> None:
     app.include_router(test_router, prefix="/api/v1")
     app.include_router(upload_router, prefix="/api/v1")
     app.include_router(livekit_token_router, prefix="/api/v1")
+    app.include_router(history_router, prefix="/api/v1")
 
     if _STATIC_DIR.exists():
         # Serve the operator console. We mount as a StaticFiles app for
