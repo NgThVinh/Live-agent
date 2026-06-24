@@ -10,7 +10,9 @@ let each group pick up its prefixed vars the normal way.
 from pathlib import Path
 
 from src.config.app import AppSettings
+from src.config.deepgram import DeepgramSettings
 from src.config.gemini import GeminiSettings
+from src.config.livekit import LiveKitSettings
 from src.config.log import LogSettings
 from src.config.pubsub import PubSubSettings
 from src.config.scribe import GatekeeperSettings, MemorySettings, SttSettings
@@ -35,6 +37,8 @@ class Settings:
         self.memory = MemorySettings()
         self.stt = SttSettings()
         self.gatekeeper = GatekeeperSettings()
+        self.livekit = LiveKitSettings()
+        self.deepgram = DeepgramSettings()
 
 
 settings = Settings()
