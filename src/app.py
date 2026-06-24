@@ -15,6 +15,7 @@ from src.api.v1.egress import router as egress_router
 from src.api.v1.history import router as history_router
 from src.api.v1.livekit_token import router as livekit_token_router
 from src.api.v1.routes import router as v1_router
+from src.api.v1.sessions import router as sessions_router
 from src.api.v1.status import router as status_router
 from src.api.v1.test_push import router as test_router
 from src.api.v1.test_upload import router as upload_router
@@ -86,6 +87,11 @@ async def lifespan(app: FastAPI):
     app.state.form_extraction = manager.form_extraction
     app.state.livekit_manager = livekit_manager
     app.state.http_session = http_session
+    # Only set the default persistent_dir if create_app didn't override it.
+    if not hasattr(app.state, "persistent_dir"):
+        app.state.persistent_dir = Path(settings.persistent.DIR)
+    if not hasattr(app.state, "sessions_dir"):
+        app.state.sessions_dir = Path(settings.persistent.DIR).parent / "sessions"
 
     logger.info(
         "Ready. broker={} livekit_url={}",
@@ -102,18 +108,29 @@ async def lifespan(app: FastAPI):
         await http_session.close()
 
 
-def create_app() -> FastAPI:
+def create_app(
+    sessions_dir: Path | None = None,
+    persistent_dir: Path | None = None,
+) -> FastAPI:
     app = FastAPI(
         title=settings.app.PROJECT_NAME,
         version=settings.app.VERSION,
         debug=settings.app.DEBUG,
         lifespan=lifespan,
     )
+    if sessions_dir is not None:
+        app.state.sessions_dir = sessions_dir
+    if persistent_dir is not None:
+        app.state.persistent_dir = persistent_dir
     _register_routes(app)
     return app
 
 
 def _register_routes(app: FastAPI) -> None:
+    # Register the sessions router first so its `GET /sessions` handler
+    # takes precedence over the legacy `GET /sessions` in `v1_router`
+    # (which exposes in-memory store keys and is not session-aware).
+    app.include_router(sessions_router, prefix="/api/v1")
     app.include_router(v1_router, prefix="/api/v1")
     app.include_router(egress_router, prefix="/api/v1")
     app.include_router(status_router, prefix="/api/v1")
