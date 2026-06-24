@@ -123,6 +123,14 @@ class WorkerManager:
             return bus
 
     async def shutdown_bus(self, session_id: str) -> None:
-        bus = self._buses.pop(session_id, None)
-        if bus is not None:
-            await bus.stop()
+        # Acquire the same per-session lock as `ensure_bus` so a
+        # concurrent ensure+shutdown for the same session_id cannot
+        # race: shutdown must observe the bus that ensure is creating
+        # (or vice-versa) atomically, otherwise shutdown could pop a
+        # bus and `await bus.stop()` after ensure_bus has already
+        # installed a fresh bus of a new generation.
+        lock = self._bus_locks.setdefault(session_id, asyncio.Lock())
+        async with lock:
+            bus = self._buses.pop(session_id, None)
+            if bus is not None:
+                await bus.stop()
