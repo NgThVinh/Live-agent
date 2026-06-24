@@ -71,6 +71,9 @@ export class AGUIClient {
     if (event.type === 'STATE_SNAPSHOT') {
       const snap = event as StateSnapshotEvent;
       this.state.reconcile(snap.snapshot);
+      if (typeof snap.snapshot?.last_event_offset === 'string') {
+        this.lastEventOffset = snap.snapshot.last_event_offset;
+      }
     }
     for (const cb of this.listeners) cb(event, this.state);
   }

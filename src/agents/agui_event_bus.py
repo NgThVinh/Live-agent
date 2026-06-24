@@ -108,7 +108,22 @@ class AGUISubscription:
 
 
 class AGUIEventBus:
-    """Per-session bridge. Owned by WorkerManager."""
+    """Per-session bridge. Owned by WorkerManager.
+
+    Broadcast invariant:
+        The replay paths (`replay_from_offset` and the constructor-time
+        `_reconstruct_from_jsonl`) MUST be invoked BEFORE any
+        `subscribe()`-ing SSE handler begins consuming. Both paths
+        internally call `_apply_form_update` / `_apply_insight` which
+        fan out to live subscribers via `_broadcast`. If a live
+        subscriber were registered first, it would receive replay
+        events on top of the post-replay STATE_SNAPSHOT, double-
+        delivering state.
+
+        The SSE handler in `api/v1/agent_sse.py` already orders these
+        correctly: it iterates `replay_from_offset` first and only
+        then calls `subscribe()` for the live tail. Keep that order.
+    """
 
     def __init__(
         self,

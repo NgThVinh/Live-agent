@@ -39,11 +39,11 @@ def test_app_state_apply_event_merges_form() -> None:
 def test_app_state_snapshot_descriptor_only() -> None:
     snap = AppStateSnapshot(
         components=[{"id": "form", "version": 3, "surface": "workspace"}],
-        last_event_offset="2026-06-24/42",
+        last_event_offset="2026-06-24/s-1/42",
     )
     # Props MUST NOT be in the snapshot
     assert "props" not in snap.components[0]
-    assert snap.last_event_offset == "2026-06-24/42"
+    assert snap.last_event_offset == "2026-06-24/s-1/42"
 
 
 def test_app_state_snapshot_offset_optional() -> None:

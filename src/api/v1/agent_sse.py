@@ -71,10 +71,15 @@ async def agent_sse(session_id: str, request: Request) -> StreamingResponse:
 
         # 2. Always emit an initial cycle so the client has current state.
         #    Required by AG-UI cold-start contract: every new subscriber
-        #    sees current state immediately.
+        #    sees current state immediately. Embed `last_event_offset` in
+        #    the snapshot so the client can track its resume token; the
+        #    client sends it back on reconnect to skip already-delivered
+        #    events.
         run_id = f"r-{uuid.uuid4().hex[:8]}"
         yield agui_event_to_sse(RunStartedEvent(run_id=run_id))
-        yield agui_event_to_sse(StateSnapshotEvent(snapshot=bus.state.model_dump(mode="json")))
+        snap = bus.state.model_dump(mode="json")
+        snap["last_event_offset"] = bus.last_event_offset
+        yield agui_event_to_sse(StateSnapshotEvent(snapshot=snap))
         yield agui_event_to_sse(RunFinishedEvent(run_id=run_id))
 
         # 3. Live tail.

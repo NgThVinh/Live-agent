@@ -1,7 +1,7 @@
 // App shell — the four-pane grid with the trace log collapsed-able.
 // Hosts the global drag/drop listener for audio files.
 
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { CommandBar } from './components/CommandBar';
 import { PipelineRails } from './components/PipelineRails';
 import { MainStage } from './components/MainStage';
@@ -30,10 +30,18 @@ interface Props {
   baseUrl: string;
 }
 
-function App(_props: Props) {
+function App(props: Props) {
   const traceCollapsed = useStore((s) => s.traceCollapsed);
   useTelemetry();
   useAudio();
+  // baseUrl is part of the component contract; downstream consumers
+  // (e.g. the AG-UI session hook) consume it via props. Keeping a
+  // reference here honors the type so a future tightening of the
+  // contract catches a missing wiring.
+  const baseUrlRef = useRef(props.baseUrl);
+  useEffect(() => {
+    baseUrlRef.current = props.baseUrl;
+  }, [props.baseUrl]);
 
   // Stagger fade-in on first mount.
   useEffect(() => {

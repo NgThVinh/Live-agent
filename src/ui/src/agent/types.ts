@@ -31,7 +31,7 @@ export interface RunErrorEvent extends BaseEvent {
 
 export interface StateSnapshotEvent extends BaseEvent {
   type: 'STATE_SNAPSHOT';
-  snapshot: { ui: { components: UIComponent[] } };
+  snapshot: { ui: { components: UIComponent[] }; last_event_offset?: string | null };
 }
 
 export interface CustomEvent extends BaseEvent {
