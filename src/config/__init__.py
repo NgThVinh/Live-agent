@@ -15,7 +15,11 @@ from src.config.gemini import GeminiSettings
 from src.config.livekit import LiveKitSettings
 from src.config.log import LogSettings
 from src.config.pubsub import PubSubSettings
-from src.config.scribe import GatekeeperSettings, MemorySettings
+from src.config.scribe import (
+    GatekeeperSettings,
+    MemorySettings,
+    PersistentSettings,
+)
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 _ENV_FILE = _PROJECT_ROOT / ".env"
@@ -36,6 +40,7 @@ class Settings:
         self.pubsub = PubSubSettings()
         self.memory = MemorySettings()
         self.gatekeeper = GatekeeperSettings()
+        self.persistent = PersistentSettings()
         self.livekit = LiveKitSettings()
         self.deepgram = DeepgramSettings()
 

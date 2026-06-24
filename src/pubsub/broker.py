@@ -26,10 +26,6 @@ def topic_transcript(session_id: str) -> str:
     return f"transcript.{session_id}"
 
 
-def topic_trigger_llm(session_id: str) -> str:
-    return f"trigger_llm_extraction.{session_id}"
-
-
 def topic_insight(session_id: str) -> str:
     return f"insight.{session_id}"
 
