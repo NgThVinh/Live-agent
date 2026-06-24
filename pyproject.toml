@@ -18,6 +18,9 @@ dependencies = [
     "typer>=0.12.5",
     "rich>=13.9.0",
     "deepgram-sdk>=7.3.1",
+    "livekit>=1.1.9",
+    "livekit-agents>=1.6.3",
+    "livekit-plugins-deepgram>=1.6.3",
 ]
 
 [project.optional-dependencies]
