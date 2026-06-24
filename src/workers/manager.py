@@ -121,3 +121,8 @@ class WorkerManager:
             await bus.start()
             self._buses[session_id] = bus
             return bus
+
+    async def shutdown_bus(self, session_id: str) -> None:
+        bus = self._buses.pop(session_id, None)
+        if bus is not None:
+            await bus.stop()

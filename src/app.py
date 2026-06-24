@@ -113,6 +113,10 @@ async def lifespan(app: FastAPI):
     finally:
         logger.info("Shutting down")
         await livekit_manager.aclose()
+        # On shutdown:
+        worker_manager = app.state.worker_manager
+        for sid in list(worker_manager._buses):  # type: ignore[attr-defined]
+            await worker_manager.shutdown_bus(sid)
         await manager.stop()
         await persistent.stop()
         await http_session.close()
