@@ -353,6 +353,148 @@ class _FakeRemoteAudioTrack(RemoteAudioTrack):
     sid: str = "TR_fake"
 
 
+# ---------------------------------------------------------------------------
+# Lazy stream creation — regression for "MultiSpeakerAdapterWrapper is closed"
+# ---------------------------------------------------------------------------
+
+
+class _ClosedOnFirstPush:
+    """Fake RecognizeStream that raises on the first push_frame call.
+
+    Mirrors the production symptom where Deepgram's wrapper closes the
+    WebSocket after a long idle (browser published 30s+ after bridge
+    start). The bridge must catch the failure, request a new stream from
+    the STT factory, and continue forwarding.
+    """
+
+    def __init__(self) -> None:
+        self.pushed: list[AudioFrame] = []
+        self.end_input_called = False
+        self._closed = False
+
+    def push_frame(self, frame: AudioFrame) -> None:
+        if not self._closed:
+            self._closed = True
+            raise RuntimeError("MultiSpeakerAdapterWrapper is closed")
+        self.pushed.append(frame)
+
+    def end_input(self) -> None:
+        self.end_input_called = True
+
+
+class _FakeSTT:
+    """STT-shaped factory that hands out a fresh RecognizeStream per call.
+
+    Each call to `.stream()` pops the next pre-built stream from
+    `self.streams`. Tests populate this list to control what the bridge
+    sees when it (re)creates the underlying stream.
+    """
+
+    def __init__(self, streams: list[Any]) -> None:
+        self.streams = list(streams)
+        self.stream_calls = 0
+
+    def stream(self) -> Any:
+        self.stream_calls += 1
+        if not self.streams:
+            raise RuntimeError("_FakeSTT: no more streams queued")
+        return self.streams.pop(0)
+
+
+async def _make_lazy_bridge(
+    room: _FakeRoom,
+    stt: Any,
+    factory: _FakeAudioStreamFactory,
+    broker: MemoryBroker,
+    activity: Any,
+) -> Any:
+    from src.transcription.room_bridge import SessionBridge
+
+    return SessionBridge(
+        session_id="s1",
+        room=room,
+        stt=stt,
+        broker=broker,
+        role_resolver=RoleResolver(),
+        activity_recorder=activity,
+        audio_stream_factory=factory,
+    )
+
+
+async def test_lazy_stream_creation_on_first_frame() -> None:
+    """`stt.stream()` is called only after the first frame arrives.
+
+    Constructing the bridge must not eagerly open a Deepgram session.
+    Otherwise the wrapper can close itself before any audio shows up.
+    """
+    room = _FakeRoom()
+    fresh = _FakeRecognizeStream()
+    stt = _FakeSTT(streams=[fresh])
+    factory = _FakeAudioStreamFactory(
+        frame_batches=[[_silence_frame(), _silence_frame()]],
+    )
+    broker = MemoryBroker()
+    await broker.start()
+    bridge = await _make_lazy_bridge(
+        room, stt, factory, broker, lambda *_a, **_k: None
+    )
+    await bridge.start()
+
+    # No frames yet — the bridge must NOT have called stt.stream().
+    assert stt.stream_calls == 0
+    assert fresh.pushed == []
+
+    # First track triggers lazy creation.
+    room.emit_track_subscribed(track=_FakeRemoteAudioTrack())
+
+    for _ in range(50):
+        if len(fresh.pushed) >= 2:
+            break
+        await asyncio.sleep(0.01)
+
+    assert stt.stream_calls == 1
+    assert len(fresh.pushed) == 2
+    await bridge.aclose()
+    await broker.stop()
+
+
+async def test_closed_stream_is_replaced_with_fresh_one() -> None:
+    """If the current RecognizeStream is closed, the bridge asks for a new one.
+
+    Reproduces the production failure: the very first push_frame raises
+    because Deepgram's wrapper already closed itself. The bridge must
+    request a new stream from `stt.stream()`, swap it in, and push the
+    same frame to it. Frames must not be silently dropped.
+    """
+    room = _FakeRoom()
+    closed = _ClosedOnFirstPush()
+    fresh = _FakeRecognizeStream()
+    stt = _FakeSTT(streams=[closed, fresh])
+    factory = _FakeAudioStreamFactory(
+        frame_batches=[[_silence_frame(), _silence_frame(), _silence_frame()]],
+    )
+    broker = MemoryBroker()
+    await broker.start()
+    bridge = await _make_lazy_bridge(
+        room, stt, factory, broker, lambda *_a, **_k: None
+    )
+    await bridge.start()
+
+    room.emit_track_subscribed(track=_FakeRemoteAudioTrack())
+
+    # Wait for the 3 frames to land on the FRESH stream (the closed
+    # one rejects the first frame and triggers a swap).
+    for _ in range(50):
+        if len(fresh.pushed) >= 3:
+            break
+        await asyncio.sleep(0.01)
+
+    assert stt.stream_calls == 2, "stt.stream() should be called twice (initial + recovery)"
+    assert len(fresh.pushed) == 3, "fresh stream must receive every frame after the swap"
+    await bridge.aclose()
+    await broker.stop()
+
+
 async def test_final_transcript_reaches_broker_via_adapter() -> None:
     """End-to-end: a SpeechEvent on the RecognizeStream lands on the broker.
 

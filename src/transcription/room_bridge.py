@@ -115,18 +115,31 @@ class SessionBridge:
         *,
         session_id: str,
         room: _HasConnect,
-        recognize_stream: RecognizeStream,
         broker: MessageBroker,
         role_resolver: RoleResolver,
         activity_recorder: ActivityRecorder,
+        recognize_stream: RecognizeStream | None = None,
+        stt: STT | None = None,
         audio_stream_factory: AudioStreamFactory | None = None,
         url: str | None = None,
         token: str | None = None,
         room_options: RoomOptions | None = None,
     ) -> None:
+        if recognize_stream is None and stt is None:
+            raise ValueError(
+                "SessionBridge requires either `recognize_stream` (legacy "
+                "tests) or `stt` (production; streams created lazily on first frame)."
+            )
         self._session_id = session_id
         self._room = room
-        self._stream = recognize_stream
+        # Production path: keep the STT instance and mint streams on demand.
+        # Test path: use the pre-built stream directly. Either way the
+        # bridge swaps the underlying stream when the current one is closed
+        # by the upstream provider (Deepgram's WebSocket closes itself
+        # after idle — that's the "MultiSpeakerAdapterWrapper is closed"
+        # symptom we hit on the first published frame).
+        self._stt = stt
+        self._stream: RecognizeStream | None = recognize_stream
         self._broker = broker
         self._role_resolver = role_resolver
         self._activity = activity_recorder
@@ -148,6 +161,10 @@ class SessionBridge:
         # Activity counters surfaced via `snapshot()` for the dashboard.
         self._room_connected = False
         self._frames_received = 0
+        # Coalesces concurrent "create a new stream" requests so two
+        # forwarders racing on the same closed stream don't mint two
+        # replacement streams.
+        self._stream_lock = asyncio.Lock()
 
     @classmethod
     async def create(
@@ -166,11 +183,14 @@ class SessionBridge:
         """Production constructor. Mints a server token + opens a real stream."""
         token = _mint_server_token(session_id, api_key=api_key, api_secret=api_secret)
         room = Room()
-        recognize_stream = stt.stream()
+        # Note: no longer calls `stt.stream()` here. The stream is created
+        # lazily on the first audio frame so we don't open a Deepgram
+        # session that sits idle until the browser publishes (which can
+        # be minutes later and lets the upstream provider close us).
         return cls(
             session_id=session_id,
             room=room,
-            recognize_stream=recognize_stream,
+            stt=stt,
             broker=broker,
             role_resolver=role_resolver,
             activity_recorder=activity_recorder,
@@ -178,6 +198,61 @@ class SessionBridge:
             token=token,
             room_options=room_options,
         )
+
+    async def _ensure_stream_unlocked(self) -> None:
+        """Caller MUST hold `self._stream_lock`. Creates the stream
+        and starts a fresh adapter task against it. Used by both the
+        first-frame path and the recovery path."""
+        if self._stt is None:
+            raise RuntimeError(
+                "SessionBridge has no STT to mint a new stream from."
+            )
+        logger.info(
+            "Creating STT stream (session={})",
+            self._session_id,
+        )
+        self._stream = self._stt.stream()
+        self._adapter = STTEventAdapter(
+            self._session_id,
+            recognize_stream=self._stream,
+            broker=self._broker,
+            role_resolver=self._role_resolver,
+            activity_recorder=self._activity,
+        )
+        self._adapter_task = asyncio.create_task(
+            self._adapter.run(), name=f"stt-adapter:{self._session_id}"
+        )
+
+    async def _replace_closed_stream(self, exc: Exception) -> RecognizeStream:
+        """Drop the closed stream, mint a new one, restart the adapter."""
+        async with self._stream_lock:
+            logger.warning(
+                "STT stream closed, recreating (session={}): {}",
+                self._session_id,
+                exc,
+            )
+            self._stream = None
+            # Cancel any adapter still pointing at the closed stream.
+            if self._adapter_task is not None and not self._adapter_task.done():
+                self._adapter_task.cancel()
+                try:
+                    await self._adapter_task
+                except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                    pass
+            if self._stt is None:
+                raise
+            self._stream = self._stt.stream()
+            self._adapter = STTEventAdapter(
+                self._session_id,
+                recognize_stream=self._stream,
+                broker=self._broker,
+                role_resolver=self._role_resolver,
+                activity_recorder=self._activity,
+            )
+            self._adapter_task = asyncio.create_task(
+                self._adapter.run(), name=f"stt-adapter:{self._session_id}"
+            )
+            return self._stream
 
     async def start(self) -> None:
         """Connect to the room, register the track handler, spawn the adapter.
@@ -193,19 +268,21 @@ class SessionBridge:
             self._room_connected = True
             logger.info("SessionBridge connected to room={}", self._session_id)
 
-        # Wire the adapter. It is the only consumer of the RecognizeStream
-        # and runs until the stream ends (either by `end_input()` or by
-        # remote disconnect).
-        self._adapter = STTEventAdapter(
-            self._session_id,
-            recognize_stream=self._stream,
-            broker=self._broker,
-            role_resolver=self._role_resolver,
-            activity_recorder=self._activity,
-        )
-        self._adapter_task = asyncio.create_task(
-            self._adapter.run(), name=f"stt-adapter:{self._session_id}"
-        )
+        # If the caller pre-built a RecognizeStream (legacy test path),
+        # wire the adapter against it now. The production path leaves
+        # the adapter task to `_ensure_stream()` so we don't open a
+        # Deepgram session at bridge-construction time.
+        if self._stream is not None:
+            self._adapter = STTEventAdapter(
+                self._session_id,
+                recognize_stream=self._stream,
+                broker=self._broker,
+                role_resolver=self._role_resolver,
+                activity_recorder=self._activity,
+            )
+            self._adapter_task = asyncio.create_task(
+                self._adapter.run(), name=f"stt-adapter:{self._session_id}"
+            )
 
         # Register the track handler. We use the same handler for
         # `track_subscribed` regardless of track type; the handler
@@ -306,18 +383,40 @@ class SessionBridge:
         task.add_done_callback(self._forwarder_tasks.discard)
 
     async def _forward_track(self, track: RemoteAudioTrack) -> None:
-        """Push every frame from `track`'s `AudioStream` into the STT."""
+        """Push every frame from `track`'s `AudioStream` into the STT.
+
+        Lazy: the first frame triggers `stt.stream()` so we don't open a
+        Deepgram session at bridge-construction time. If the current
+        stream is closed (Deepgram drops idle sessions, or any other
+        upstream error), we replace it with a fresh one and continue
+        pushing — frames must not be silently dropped on a transient
+        provider error.
+        """
         logger.debug(
             "Forwarding audio track sid={} for session={}",
             track.sid,
             self._session_id,
         )
+        iterator = self._audio_stream_factory(track)
         try:
-            iterator = self._audio_stream_factory(track)
             async for event in iterator:
                 frame = event.frame
                 self._frames_received += 1
-                self._stream.push_frame(frame)
+                # First frame (or after a recovery) — make sure the
+                # RecognizeStream exists. Both the create and the push
+                # happen under the same lock so two forwarders can't
+                # race on the same closed stream.
+                async with self._stream_lock:
+                    if self._stream is None:
+                        await self._ensure_stream_unlocked()
+                    stream = self._stream
+                try:
+                    stream.push_frame(frame)
+                except Exception as exc:  # noqa: BLE001
+                    # Stream is closed (or any other transient push
+                    # error). Replace it and retry the same frame once.
+                    new_stream = await self._replace_closed_stream(exc)
+                    new_stream.push_frame(frame)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -327,6 +426,30 @@ class SessionBridge:
                 getattr(track, "sid", "?"),
                 exc,
             )
+
+    async def _ensure_stream_unlocked(self) -> None:
+        """Caller MUST hold `self._stream_lock`. Creates the stream
+        and starts a fresh adapter task against it. Used by both the
+        first-frame path and the recovery path."""
+        if self._stt is None:
+            raise RuntimeError(
+                "SessionBridge has no STT to mint a new stream from."
+            )
+        logger.info(
+            "Creating STT stream (session={})",
+            self._session_id,
+        )
+        self._stream = self._stt.stream()
+        self._adapter = STTEventAdapter(
+            self._session_id,
+            recognize_stream=self._stream,
+            broker=self._broker,
+            role_resolver=self._role_resolver,
+            activity_recorder=self._activity,
+        )
+        self._adapter_task = asyncio.create_task(
+            self._adapter.run(), name=f"stt-adapter:{self._session_id}"
+        )
 
     async def wait_ready(self) -> None:
         """Block until `start()` has connected + registered the handler."""
