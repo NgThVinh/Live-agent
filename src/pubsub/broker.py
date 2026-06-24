@@ -1,13 +1,12 @@
 """Pub/Sub broker abstraction.
 
-The whole pipeline (LiveKit room → STT → gatekeeper → extractor → egress)
+The whole pipeline (LiveKit room → STT → form extraction → egress)
 is wired through a topic-based broker. The `MessageBroker` protocol lets
 us swap an in-process `MemoryBroker` (default for the POC) for a real
 `RedisBroker` when we scale out workers.
 
 Topic convention:
     transcript.<session_id>              STT output (final, stitched turns)
-    trigger_llm_extraction.<session_id>  Gatekeeper releases
     insight.<session_id>                 Gemini copilot output
     form_update.<session_id>             incremental extraction payload
     context.summarize.<session_id>       summarizer control

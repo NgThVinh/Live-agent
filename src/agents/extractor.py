@@ -1,7 +1,8 @@
 """Gemini incremental-extraction agent.
 
-Receives a short transcript snippet from the Gatekeeper and returns a
-structured `ExtractionAgentOutput`. Used by the ExtractionWorker.
+Receives a short transcript snippet from the FormBuffer (via
+`FormExtractionWorker`) and returns a structured
+`ExtractionAgentOutput`. Used by the FormExtractionWorker.
 
 The agent is a one-shot turn (no chat, no tools) — the same pattern as
 `src.agents.copilot`. Tests monkey-patch `src.agents.build_extractor_agent`

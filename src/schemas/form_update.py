@@ -1,4 +1,4 @@
-"""Wire type for the incremental ExtractionWorker output.
+"""Wire type for the incremental FormExtractionWorker output.
 
 `FormUpdate` is what the UI listens for on the `form_update.*` topic and
 uses to auto-fill the Outpatient Examination Form. The `fields` dict is

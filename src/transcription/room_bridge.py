@@ -429,12 +429,17 @@ class SessionBridge:
             async for event in iterator:
                 frame = event.frame
                 self._frames_received += 1
-                self._transcript_count += 1
-                # Track last_end_ms by the segment timestamp; this is approximate
-                # (we don't decode audio end here), so the worker will overwrite it
-                # once it sees the actual STT segments. The bridge's number is the
-                # upper bound.
-                self._last_end_ms = max(self._last_end_ms, 0)
+                # NOTE: the bridge counts audio frames, not STT segments.
+                # The session-close audit event reports `transcript_count =
+                # _frames_received` as an upper bound; the
+                # `FormExtractionWorker` records the actual STT segments
+                # it processes. The bridge can't see the STT output here
+                # because it flows through the broker.
+                self._transcript_count = self._frames_received
+                # `_last_end_ms` requires decoding the audio end time,
+                # which the bridge does not do. Stay at 0 rather than
+                # fabricate a number.
+                self._last_end_ms = 0
                 # First frame (or after a recovery) — make sure the
                 # RecognizeStream exists. Both the create and the push
                 # happen under the same lock so two forwarders can't
