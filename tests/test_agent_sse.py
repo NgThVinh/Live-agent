@@ -21,6 +21,10 @@ from src.schemas.form_update import FormUpdate
 async def env(tmp_path: Path, monkeypatch):
     """Build the FastAPI app with a fresh broker, store, and one seeded session."""
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    # Speed up the live-tail so the keepalive fires immediately and
+    # the SSE handler exits within a handful of milliseconds.
+    import src.api.v1.agent_sse as agent_sse_mod
+    monkeypatch.setattr(agent_sse_mod, "LIVE_TAIL_TIMEOUT_S", 0.05)
     broker = MemoryBroker()
     await broker.start()
     store = JSONLStore(dir=tmp_path / "data")

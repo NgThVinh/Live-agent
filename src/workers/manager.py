@@ -48,6 +48,13 @@ class WorkerManager:
         self._started = False
         self.form_extraction: FormExtractionWorker | None = None
         self._buses: dict[str, Any] = {}
+        # Per-session locks serialise the create+start+assign window
+        # in `ensure_bus`. Two concurrent SSE connects for the same
+        # session_id must not both create a new bus; the lock makes
+        # the second caller observe the first caller's bus.
+        # Live-tail subscribers do NOT hold this lock — multiple
+        # subscribers per bus are still fine.
+        self._bus_locks: dict[str, asyncio.Lock] = {}
 
     async def start(self) -> None:
         if self._started:
@@ -94,17 +101,23 @@ class WorkerManager:
         persistent_store: PersistentStore,
         form_spec: "FormSpec",
     ) -> "AGUIEventBus":
-        bus = self._buses.get(session_id)
-        if bus is not None:
-            return bus
         from src.agents.agui_event_bus import AGUIEventBus
 
-        bus = AGUIEventBus(
-            session_id=session_id,
-            broker=broker,
-            persistent_store=persistent_store,
-            form_spec=form_spec,
-        )
-        await bus.start()
-        self._buses[session_id] = bus
-        return bus
+        # Per-session lock: serialise the create+start+assign window
+        # so two concurrent connects cannot both build a bus. The
+        # lock is created lazily and only held across the slow path;
+        # live-tail subscribers do not acquire it.
+        lock = self._bus_locks.setdefault(session_id, asyncio.Lock())
+        async with lock:
+            bus = self._buses.get(session_id)
+            if bus is not None:
+                return bus
+            bus = AGUIEventBus(
+                session_id=session_id,
+                broker=broker,
+                persistent_store=persistent_store,
+                form_spec=form_spec,
+            )
+            await bus.start()
+            self._buses[session_id] = bus
+            return bus

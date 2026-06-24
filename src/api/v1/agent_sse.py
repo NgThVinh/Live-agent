@@ -34,6 +34,11 @@ from src.persistence.session_config import load_session_config
 
 router = APIRouter(tags=["agent"])
 
+# How long the live-tail waits for a real event before emitting a
+# keepalive heartbeat. Kept module-level so tests can monkeypatch it
+# to a small value and run in well under a second.
+LIVE_TAIL_TIMEOUT_S: float = 15.0
+
 
 @router.post("/sessions/{session_id}/agent")
 async def agent_sse(session_id: str, request: Request) -> StreamingResponse:
@@ -80,7 +85,7 @@ async def agent_sse(session_id: str, request: Request) -> StreamingResponse:
                     if await request.is_disconnected():
                         break
                     try:
-                        event = await sub.get(timeout=15.0)
+                        event = await sub.get(timeout=LIVE_TAIL_TIMEOUT_S)
                     except asyncio.TimeoutError:
                         # Heartbeat: keep the connection alive through proxies.
                         yield ": keepalive\n\n"
