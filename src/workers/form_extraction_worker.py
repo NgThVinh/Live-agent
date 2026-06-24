@@ -18,6 +18,7 @@ bridge does NOT block on the resulting LLM call.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from typing import Any, cast
 
 from pydantic_ai import Agent
@@ -25,6 +26,7 @@ from pydantic_ai import Agent
 # Import the module, not the symbol, so tests can monkey-patch
 # `src.agents.build_extractor_agent`.
 from src import agents as _agents_module
+from src.agents.form_registry import FormSpec
 from src.agents.schemas import ExtractionAgentOutput
 from src.config.scribe import GatekeeperSettings
 from src.logger import logger
@@ -48,6 +50,9 @@ class FormExtractionWorker(Worker):
         memory: MemoryStore | None,
         settings: GatekeeperSettings,
         persistent_store: PersistentStore | None,
+        *,
+        form_spec: FormSpec | None = None,
+        build_extractor_agent: Callable[[], Any] | None = None,
     ) -> None:
         super().__init__(broker)
         self._memory = memory
@@ -56,6 +61,12 @@ class FormExtractionWorker(Worker):
         self._keywords = [kw.strip().lower() for kw in settings.KEYWORDS.split(",") if kw.strip()]
         self._buffers: dict[str, FormBuffer] = {}
         self._force_flush: dict[str, asyncio.Event] = {}
+        self._form_spec = form_spec
+        self._build_extractor_agent = (
+            build_extractor_agent
+            if build_extractor_agent is not None
+            else _agents_module.build_extractor_agent
+        )
         self.name = "form_extraction"
 
     # -------- public API --------
@@ -149,7 +160,7 @@ class FormExtractionWorker(Worker):
             prompt = text
 
         try:
-            agent = cast(Agent, _agents_module.build_extractor_agent())
+            agent = cast(Agent, self._build_extractor_agent())
             result = await agent.run(prompt)
             if result is None:
                 logger.error("Extractor agent returned None for session={}", session_id)
@@ -167,15 +178,27 @@ class FormExtractionWorker(Worker):
                     for seg in segments:
                         self._persistent.enqueue_transcript(seg)
                 return
+            # Filter against FormSpec: a defensive layer against LLM
+            # hallucinations. Drop unknown fields with a warning.
+            fields = non_empty
+            if self._form_spec is not None:
+                allowed = set(self._form_spec.fields)
+                dropped = [k for k in fields if k not in allowed]
+                for k in dropped:
+                    logger.warning(
+                        "FormExtractionWorker dropping unknown field {} for session={}",
+                        k, session_id,
+                    )
+                fields = {k: v for k, v in fields.items() if k in allowed}
             update = FormUpdate(
                 session_id=session_id,
-                fields=non_empty,
+                fields=fields,
                 source_text=text,
             )
             await self.broker.publish(topic_form_update(session_id), update)
             logger.info(
                 "FormUpdate session={} reason={} keys={}",
-                session_id, reason.value, sorted(non_empty.keys()),
+                session_id, reason.value, sorted(fields.keys()),
             )
             # Persist the released segments + the form update.
             if self._persistent is not None:
@@ -185,7 +208,7 @@ class FormExtractionWorker(Worker):
             self.record_activity(
                 "form_updates_emitted",
                 last_reason=reason.value,
-                last_fields=sorted(non_empty.keys()),
+                last_fields=sorted(fields.keys()),
             )
         except Exception as exc:  # noqa: BLE001
             logger.exception(
