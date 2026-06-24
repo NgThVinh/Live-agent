@@ -72,7 +72,15 @@ def _form_to_component(form_type: str, fields: dict[str, Any]) -> UIComponent:
 
 
 class AGUISubscription:
-    """One SSE client's fan-out queue. Use as async context manager."""
+    """One SSE client's fan-out queue. Use as async context manager.
+
+    Subscriptions are registered with the bus in `__init__` (so
+    `await sub.ready.wait()` followed by an immediate `publish` is
+    safe). `__aenter__` is a no-op for registration; `__aexit__` is
+    the only way to deregister. To avoid leaks, downstream tasks
+    should `await sub.__aexit__(None, None, None)` (or use
+    `async with sub:`) once done.
+    """
 
     def __init__(self, bus: "AGUIEventBus") -> None:
         self._bus = bus
@@ -260,10 +268,14 @@ class AGUIEventBus:
                 )
                 continue
             new_fields[k] = v
-        # Persist the (filtered) update so `replay_from_offset` can
-        # reconstruct state on cold start.
-        filtered = FormUpdate(session_id=update.session_id, fields=new_fields, source_text=update.source_text)
-        self._persistent.enqueue_form_update(filtered)
+        # Note: the bus does NOT persist FormUpdate. The FormExtractionWorker
+        # already wrote the (unfiltered) update to JSONL when it published.
+        # We deliberately avoid re-enqueueing the filtered version here, both
+        # to avoid a duplicate JSONL line per FormUpdate and because the bus
+        # subscribes to `form_update.<sid>` lazily (per-session) — any
+        # FormUpdate the worker publishes before the bus subscribes is still
+        # captured by the worker's enqueue. The bus's job is to derive the
+        # in-memory AppState (filtered) and broadcast the AG-UI run cycle.
         self._form_version += 1
         self._form_component = _form_to_component(self._form_spec.type, new_fields)
         self._form_component.version = self._form_version

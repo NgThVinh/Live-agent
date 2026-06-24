@@ -137,15 +137,14 @@ async def test_subscribers_each_get_their_own_copy(bus: AGUIEventBus, broker: Me
 
 
 async def test_replay_from_offset(bus: AGUIEventBus, broker: MemoryBroker, store: JSONLStore) -> None:
-    # Publish a form update, let the bus persist + emit.
-    sub = bus.subscribe()
-    await sub.ready.wait()
-    await broker.publish("form_update.s1", FormUpdate(session_id="s1", fields={"chief_complaint": "headache"}))
-    async with sub:
-        for _ in range(3):
-            await asyncio.wait_for(sub.get(), timeout=2.0)
-    # Force JSONL flush.
+    # Persist the FormUpdate directly (the bus doesn't write to JSONL;
+    # that's the FormExtractionWorker's job in production).
+    update = FormUpdate(session_id="s1", fields={"chief_complaint": "headache"})
+    store.enqueue_form_update(update)
     await store._flush_once()  # type: ignore[attr-defined]
+
+    # Reconstruct state from JSONL into the bus.
+    await bus._reconstruct_from_jsonl()  # type: ignore[attr-defined]
 
     # Now ask the bus to replay from the start.
     events = [e async for e in bus.replay_from_offset(after=None)]
