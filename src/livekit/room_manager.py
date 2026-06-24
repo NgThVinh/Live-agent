@@ -29,6 +29,15 @@ from src.transcription.role_resolver import RoleResolver
 from src.transcription.room_bridge import SessionBridge
 
 
+# Avoid a hard import of RoomPublisher here to keep this module
+# import-time cheap (RoomPublisher pulls livekit.rtc + livekit.api).
+# The TYPE_CHECKING import below is documentation only.
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from src.livekit.publisher import RoomPublisher
+
+
 # What `bridge_factory` produces. We type it as `SessionBridge` for
 # the production wiring; tests pass a fake. The factory receives the
 # `(session_id, url, api_key, api_secret)` and must return a started
@@ -46,6 +55,8 @@ class _Entry:
     bridge: SessionBridge
     refcount: int
     lock: asyncio.Lock
+    publisher: "RoomPublisher | None" = None
+    publisher_refcount: int = 0
 
 
 class LiveKitRoomManager:
@@ -187,3 +198,71 @@ class LiveKitRoomManager:
         """
         entry = self._entries.get(session_id)
         return entry.bridge if entry is not None else None
+
+    # ---- Publisher side -------------------------------------------------
+
+    async def ensure_publisher(self, session_id: str) -> "RoomPublisher":
+        """Return (or build + start) the `RoomPublisher` for this session.
+
+        Like the bridge, the publisher is refcounted. Test endpoints
+        call `release_publisher` when they're done pushing. The bridge
+        itself does not hold a publisher refcount — publishers are
+        independent of bridges (a test may publish without a bridge
+        existing yet).
+        """
+        if self._closed:
+            raise RuntimeError("LiveKitRoomManager is closed")
+
+        async with self._global_lock:
+            entry = self._entries.get(session_id)
+            if entry is None:
+                # No bridge yet — publishers can still exist standalone.
+                entry = _Entry(
+                    bridge=None,  # type: ignore[arg-type]
+                    refcount=0,
+                    lock=asyncio.Lock(),
+                )
+                self._entries[session_id] = entry
+            if entry.publisher is None:
+                from src.livekit.publisher import RoomPublisher
+
+                pub = RoomPublisher(
+                    session_id=session_id,
+                    url=self._url,
+                    api_key=self._api_key,
+                    api_secret=self._api_secret,
+                )
+                await pub.start()
+                entry.publisher = pub
+                entry.publisher_refcount = 1
+                logger.info(
+                    "ensure_publisher built: session={} refcount=1",
+                    session_id,
+                )
+            else:
+                entry.publisher_refcount += 1
+                logger.debug(
+                    "ensure_publisher hit: session={} refcount={}",
+                    session_id,
+                    entry.publisher_refcount,
+                )
+            return entry.publisher
+
+    async def release_publisher(self, session_id: str) -> None:
+        """Decrement publisher refcount; close the publisher at 0."""
+        entry = self._entries.get(session_id)
+        if entry is None or entry.publisher is None:
+            return
+        entry.publisher_refcount -= 1
+        if entry.publisher_refcount > 0:
+            return
+        # Refcount hit 0 — close the publisher and (if no bridge either)
+        # evict the entry entirely.
+        try:
+            await entry.publisher.aclose()
+        finally:
+            entry.publisher = None
+            entry.publisher_refcount = 0
+            if entry.bridge is None and entry.refcount == 0:
+                self._entries.pop(session_id, None)
+        logger.info("release_publisher closed: session={}", session_id)
