@@ -12,19 +12,17 @@ from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from src.api.v1.egress import router as egress_router
-from src.api.v1.ingress import router as ingress_router
 from src.api.v1.livekit_token import router as livekit_token_router
 from src.api.v1.routes import router as v1_router
 from src.api.v1.status import router as status_router
 from src.api.v1.test_push import router as test_router
 from src.api.v1.test_upload import router as upload_router
 from src.config import settings
-from src.diarization import build_role_mapper
 from src.livekit.room_manager import LiveKitRoomManager
 from src.logger import logger
 from src.memory import MemoryStore
 from src.pubsub import build_broker
-from src.transcription import build_stt_service
+from src.transcription import RoleResolver
 from src.workers import WorkerManager
 
 
@@ -39,25 +37,19 @@ async def lifespan(app: FastAPI):
 
     broker = build_broker()
     memory = MemoryStore()
-    stt = build_stt_service()
-    role_mapper = build_role_mapper()
     manager = WorkerManager(
         broker=broker,
         memory=memory,
-        stt=stt,
-        role_mapper=role_mapper,
         gatekeeper_settings=settings.gatekeeper,
     )
 
     await manager.start()
 
     # LiveKit-side wiring. Each per-session bridge is created on
-    # demand by the egress WS / test endpoints via
-    # `LiveKitRoomManager.ensure_session()`. The role resolver is
-    # shared with the legacy `RoleMapper` via the test endpoint's
-    # `set-speaker` override so the existing tests keep working.
-    from src.transcription.role_resolver import RoleResolver
-
+    # demand by the egress WS / token / test endpoints via
+    # `LiveKitRoomManager.ensure_session()`. The `RoleResolver` maps
+    # diarization labels to semantic speaker roles for the downstream
+    # workers (gatekeeper, copilot, etc.).
     role_resolver = RoleResolver()
     livekit_manager = LiveKitRoomManager(
         url=settings.livekit.URL,
@@ -70,14 +62,12 @@ async def lifespan(app: FastAPI):
     app.state.worker_manager = manager
     app.state.broker = broker
     app.state.memory = memory
-    app.state.role_mapper = role_mapper
+    app.state.role_resolver = role_resolver
     app.state.livekit_manager = livekit_manager
 
     logger.info(
-        "Ready. broker={} stt={} role_mapper={} livekit_url={}",
+        "Ready. broker={} livekit_url={}",
         type(broker).__name__,
-        type(stt).__name__,
-        type(role_mapper).__name__,
         settings.livekit.URL,
     )
     try:
@@ -101,7 +91,6 @@ def create_app() -> FastAPI:
 
 def _register_routes(app: FastAPI) -> None:
     app.include_router(v1_router, prefix="/api/v1")
-    app.include_router(ingress_router, prefix="/api/v1")
     app.include_router(egress_router, prefix="/api/v1")
     app.include_router(status_router, prefix="/api/v1")
     app.include_router(test_router, prefix="/api/v1")

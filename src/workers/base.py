@@ -33,7 +33,7 @@ from abc import ABC, abstractmethod
 from typing import Any
 
 from src.logger import logger
-from src.pubsub import MessageBroker, topic_audio, topic_insight, topic_transcript
+from src.pubsub import MessageBroker, topic_insight, topic_transcript
 
 
 class Worker(ABC):

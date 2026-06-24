@@ -1,13 +1,12 @@
 """Pub/Sub broker abstraction.
 
-The whole pipeline (ingress → STT → gatekeeper → extractor → egress) is
-wired through a topic-based broker. The `MessageBroker` protocol lets
+The whole pipeline (LiveKit room → STT → gatekeeper → extractor → egress)
+is wired through a topic-based broker. The `MessageBroker` protocol lets
 us swap an in-process `MemoryBroker` (default for the POC) for a real
 `RedisBroker` when we scale out workers.
 
 Topic convention:
-    audio_stream.<session_id>            raw audio chunks
-    transcript.<session_id>              STT output (partial + final)
+    transcript.<session_id>              STT output (final, stitched turns)
     trigger_llm_extraction.<session_id>  Gatekeeper releases
     insight.<session_id>                 Gemini copilot output
     form_update.<session_id>             incremental extraction payload
@@ -22,10 +21,6 @@ from collections.abc import AsyncIterator
 from typing import Protocol, runtime_checkable
 
 from pydantic import BaseModel
-
-
-def topic_audio(session_id: str) -> str:
-    return f"audio_stream.{session_id}"
 
 
 def topic_transcript(session_id: str) -> str:

@@ -3,7 +3,7 @@
 The dashboard (and any external monitor) calls `/api/v1/status` to
 get a single snapshot of the whole pipeline. We deliberately do not
 rely on the worker count alone — we also report broker subscription
-state, memory occupancy, and Gemini config so a dead component
+state, memory occupancy, and the LiveKit pipeline so a dead component
 shows up immediately.
 """
 
@@ -15,6 +15,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 
 from src.config import settings
+from src.livekit.room_manager import LiveKitRoomManager
 from src.logger import logger
 from src.memory import MemoryStore
 from src.pubsub import MemoryBroker
@@ -31,7 +32,7 @@ async def get_status(request: Request) -> dict[str, Any]:
     manager: WorkerManager = request.app.state.worker_manager
     broker = manager.broker
     memory: MemoryStore = manager.memory
-    stt = manager.stt
+    livekit_manager: LiveKitRoomManager = request.app.state.livekit_manager
 
     # ---- broker ----
     broker_info: dict[str, Any] = {"type": type(broker).__name__, "started": broker._started}  # noqa: SLF001
@@ -40,17 +41,6 @@ async def get_status(request: Request) -> dict[str, Any]:
             {"pattern": s._pattern, "closed": s._closed}  # noqa: SLF001
             for s in broker._subs  # noqa: SLF001
         ]
-
-    # ---- STT ----
-    # Surface the provider + model + sample-rate so the dashboard can
-    # answer "which engine is transcribing this session right now?"
-    # without having to inspect the process.
-    stt_info: dict[str, Any] = {"type": type(stt).__name__}
-    stt_info.update(manager.stt_provider)
-    if hasattr(stt, "_chunk_ms"):
-        stt_info["chunk_duration_ms"] = stt._chunk_ms  # noqa: SLF001
-    if hasattr(stt, "_dialogue"):
-        stt_info["script_lines"] = len(stt._dialogue)  # noqa: SLF001
 
     # ---- memory ----
     async with memory._lock:  # noqa: SLF001
@@ -69,10 +59,6 @@ async def get_status(request: Request) -> dict[str, Any]:
     }
 
     # ---- workers ----
-    # Each entry now includes a `snapshot` from `Worker.snapshot()` —
-    # the dashboard's Worker State panel consumes counters + extras
-    # to show live per-worker activity (STT buffer state, Gatekeeper
-    # pending sessions, Copilot last urgency, etc.).
     global_workers = [
         {
             "name": w.name,
@@ -81,40 +67,15 @@ async def get_status(request: Request) -> dict[str, Any]:
         }
         for w in manager._global_workers  # noqa: SLF001
     ]
-    stt_workers = [
-        {
-            "session_id": sid,
-            "running": w._task is not None and not w._task.done(),  # noqa: SLF001
-            "snapshot": w.snapshot(),
-            "ingress": manager.session_telemetry(sid),
-        }
-        for sid, w in manager._stt_workers.items()  # noqa: SLF001
-    ]
-    # Also surface ingress telemetry for sessions that have an open WS
-    # but no STT worker yet (or whose STT worker has died) — these are
-    # exactly the "chunks arrive but nothing happens" cases we want the
-    # dashboard to catch.
-    for sid in manager.all_session_ids():
-        if sid in manager._stt_workers:  # noqa: SLF001
-            continue
-        stt_workers.append(
-            {
-                "session_id": sid,
-                "running": False,
-                "snapshot": {
-                    "last_activity_at": None,
-                    "last_activity_age_s": None,
-                    "counters": {},
-                    "extras": {},
-                },
-                "ingress": manager.session_telemetry(sid),
-            }
-        )
 
-    workers_info: dict[str, Any] = {
-        "global": global_workers,
-        "stt_sessions": stt_workers,
+    # ---- LiveKit pipeline ----
+    livekit_info: dict[str, Any] = {
+        "configured": bool(settings.livekit.API_KEY and settings.livekit.API_SECRET),
+        "url": settings.livekit.URL,
+        "active_sessions": livekit_manager.active_sessions(),
     }
+
+    workers_info: dict[str, Any] = {"global": global_workers}
 
     # ---- gemini ----
     gemini_info: dict[str, Any] = {
@@ -131,9 +92,9 @@ async def get_status(request: Request) -> dict[str, Any]:
             "uptime_s": round(time.time() - _STARTED_AT, 2),
         },
         "broker": broker_info,
-        "stt": stt_info,
         "memory": memory_info,
         "workers": workers_info,
+        "livekit": livekit_info,
         "gemini": gemini_info,
     }
 

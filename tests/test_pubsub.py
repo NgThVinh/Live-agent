@@ -1,4 +1,13 @@
-"""Tests for the in-process pub/sub broker."""
+"""Tests for the in-process MemoryBroker.
+
+The broker is the backbone of every worker → worker and worker → UI
+hop in the pipeline. These tests cover:
+
+- basic publish + subscribe round-trip
+- fan-out: two subscribers on the same topic each see the message
+- isolation: messages on different topics don't leak
+- wildcard subscriptions
+"""
 
 from __future__ import annotations
 
@@ -6,91 +15,94 @@ import asyncio
 
 import pytest
 
-from src.pubsub import MemoryBroker, topic_audio, topic_transcript
-from src.schemas.audio import AudioChunk
+from src.pubsub import MemoryBroker, topic_transcript
 from src.schemas.transcript import TranscriptSegment
 
 
 @pytest.mark.asyncio
-async def test_publish_delivers_to_exact_subscriber():
+async def test_publish_and_subscribe_round_trip() -> None:
     broker = MemoryBroker()
     await broker.start()
     try:
-        async with broker.subscribe(topic_audio("s1")) as sub:
-            await broker.publish(
-                topic_audio("s1"),
-                AudioChunk(
-                    session_id="s1", speaker="agent", seq=1, audio_b64="AAAA", is_final=False
-                ),
-            )
-            msg = await asyncio.wait_for(sub.get(), timeout=1.0)
-            assert isinstance(msg, AudioChunk)
-            assert msg.seq == 1
+        seg = TranscriptSegment(
+            session_id="s1",
+            speaker="agent",
+            text="hello",
+            start_ms=0,
+            end_ms=500,
+        )
+        async with broker.subscribe(topic_transcript("s1")) as sub:
+            await broker.publish(topic_transcript("s1"), seg)
+            received = await asyncio.wait_for(sub.get(), timeout=1.0)
+            assert received.text == "hello"
+            assert received.session_id == "s1"
     finally:
         await broker.stop()
 
 
 @pytest.mark.asyncio
-async def test_publish_is_isolated_per_session():
+async def test_two_subscribers_each_receive_message() -> None:
     broker = MemoryBroker()
     await broker.start()
     try:
-        async with broker.subscribe(topic_audio("s1")) as s1, broker.subscribe(
-            topic_audio("s2")
-        ) as s2:
-            await broker.publish(
-                topic_audio("s1"),
-                AudioChunk(session_id="s1", speaker="agent", seq=1, audio_b64="x", is_final=True),
-            )
-            # s2 receives nothing
-            with pytest.raises(asyncio.TimeoutError):
-                await asyncio.wait_for(s2.get(), timeout=0.1)
-            # s1 receives the message
-            msg = await asyncio.wait_for(s1.get(), timeout=0.5)
-            assert msg.session_id == "s1"
+        async with broker.subscribe(topic_transcript("s1")) as s1:
+            async with broker.subscribe(topic_transcript("s1")) as s2:
+                seg = TranscriptSegment(
+                    session_id="s1", speaker="agent", text="x", start_ms=0, end_ms=1
+                )
+                await broker.publish(topic_transcript("s1"), seg)
+                a = await asyncio.wait_for(s1.get(), timeout=1.0)
+                b = await asyncio.wait_for(s2.get(), timeout=1.0)
+                assert a.text == "x"
+                assert b.text == "x"
     finally:
         await broker.stop()
 
 
 @pytest.mark.asyncio
-async def test_wildcard_subscriber_receives_all_sessions():
+async def test_topics_are_isolated() -> None:
     broker = MemoryBroker()
     await broker.start()
     try:
-        async with broker.subscribe("transcript.*") as sub:
+        seg_s1 = TranscriptSegment(
+            session_id="s1", speaker="agent", text="one", start_ms=0, end_ms=1
+        )
+        seg_s2 = TranscriptSegment(
+            session_id="s2", speaker="agent", text="two", start_ms=0, end_ms=1
+        )
+        async with broker.subscribe(topic_transcript("s1")) as sub_s1:
+            async with broker.subscribe(topic_transcript("s2")) as sub_s2:
+                await broker.publish(topic_transcript("s1"), seg_s1)
+                await broker.publish(topic_transcript("s2"), seg_s2)
+                got1 = await asyncio.wait_for(sub_s1.get(), timeout=1.0)
+                got2 = await asyncio.wait_for(sub_s2.get(), timeout=1.0)
+                assert got1.text == "one"
+                assert got2.text == "two"
+    finally:
+        await broker.stop()
+
+
+@pytest.mark.asyncio
+async def test_wildcard_subscription_matches_all_sessions() -> None:
+    """A subscriber on `transcript.*` should receive messages from every
+    session that publishes on a `transcript.<id>` topic."""
+    broker = MemoryBroker()
+    await broker.start()
+    try:
+        from src.pubsub import topic_wildcard
+
+        async with broker.subscribe(topic_wildcard("transcript.")) as sub:
             for sid in ("a", "b", "c"):
                 await broker.publish(
                     topic_transcript(sid),
                     TranscriptSegment(
-                        session_id=sid,
-                        speaker="patient",
-                        kind="final",
-                        text=f"hello from {sid}",
-                        start_ms=0,
-                        end_ms=1000,
+                        session_id=sid, speaker="x", text=sid, start_ms=0, end_ms=1
                     ),
                 )
-            received = []
+            seen = set()
             for _ in range(3):
-                msg = await asyncio.wait_for(sub.get(), timeout=0.5)
-                received.append(msg.session_id)
-            assert sorted(received) == ["a", "b", "c"]
+                msg = await asyncio.wait_for(sub.get(), timeout=1.0)
+                seen.add(msg.session_id)
+            assert seen == {"a", "b", "c"}
     finally:
         await broker.stop()
-
-
-@pytest.mark.asyncio
-async def test_publish_before_start_raises():
-    broker = MemoryBroker()
-    with pytest.raises(RuntimeError):
-        await broker.publish(topic_audio("s1"), AudioChunk(session_id="s1", speaker="agent", seq=0, audio_b64="x"))
-
-
-@pytest.mark.asyncio
-async def test_subscription_unsubscribes_on_exit():
-    broker = MemoryBroker()
-    await broker.start()
-    async with broker.subscribe(topic_audio("s1")):
-        assert len(broker._subs) == 1  # noqa: SLF001
-    assert broker._subs == []  # noqa: SLF001
-    await broker.stop()

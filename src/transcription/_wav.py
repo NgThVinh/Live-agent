@@ -1,12 +1,10 @@
-"""PCM16-mono-16kHz WAV helpers for tests and replays.
+"""PCM16-mono-16kHz WAV helpers for the test-upload endpoint and replays.
 
-The integration tests push synthesized 1-second silent WAVs through the
-real pipeline (broker → SttWorker → DeepgramSttService, with the WS
-monkey-patched). `iter_pcm_chunks` slices the WAV into ~100 ms PCM
-chunks tagged with `is_final` on the last one, so the downstream code
-sees the same shape it would from a live mic.
-
-This module is intentionally tiny — production code never reads WAVs.
+`iter_pcm_chunks` slices a WAV into ~`chunk_ms` PCM chunks tagged with
+`is_final` on the last one. The server-side `/test/upload-audio`
+endpoint uses this to chunk an uploaded recording before pushing it
+into a LiveKit room; the browser UI decodes files locally and pushes
+frames via `AudioSource.captureFrame()` instead.
 """
 
 from __future__ import annotations

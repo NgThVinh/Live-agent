@@ -6,7 +6,6 @@ from src.config import settings
 from src.pubsub.broker import (
     MessageBroker,
     Subscription,
-    topic_audio,
     topic_form_update,
     topic_insight,
     topic_transcript,
@@ -36,7 +35,6 @@ __all__ = [
     "RedisBroker",
     "Subscription",
     "build_broker",
-    "topic_audio",
     "topic_transcript",
     "topic_trigger_llm",
     "topic_insight",
