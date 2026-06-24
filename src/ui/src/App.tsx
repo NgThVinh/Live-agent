@@ -26,7 +26,11 @@ import {
 } from './hooks/useAudio';
 import { isAudioFile } from './components/RecOverlay';
 
-function App() {
+interface Props {
+  baseUrl: string;
+}
+
+function App(_props: Props) {
   const traceCollapsed = useStore((s) => s.traceCollapsed);
   useTelemetry();
   useAudio();
