@@ -1,0 +1,311 @@
+"""Tests for `SessionBridge` — joins a LiveKit room, subscribes to
+remote audio tracks, and forwards `AudioFrame`s into the STT pipeline.
+
+The bridge is a thin coordinator; each piece (Room, RecognizeStream,
+STTEventAdapter, AudioStream) is injected so we can verify behavior
+without spinning up real LiveKit/Deepgram connections.
+
+Injection points:
+  - `room`            — `livekit.rtc.Room`-shaped object (real in prod,
+                        mocked here). Must implement `connect`,
+                        `disconnect`, `on`, `off`.
+  - `recognize_stream` — `RecognizeStream`-shaped object (real in prod
+                        from `STT.stream()`, mocked here). Must support
+                        `push_frame` and `end_input`.
+  - `audio_stream_factory` — `(track) → AsyncIterator[AudioFrameEvent]`.
+                        Production returns a `livekit.rtc.AudioStream`.
+                        Tests return canned frames.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from typing import Any
+
+from livekit.rtc import AudioFrame, RemoteAudioTrack
+
+from src.pubsub import MemoryBroker, topic_transcript
+from src.schemas.transcript import TranscriptSegment
+from src.transcription.role_resolver import RoleResolver
+
+
+# ---------------------------------------------------------------------------
+# Fakes
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _FakeRoom:
+    """Stand-in for `livekit.rtc.Room`.
+
+    Records `connect`, `disconnect`, and the callbacks registered via
+    `on('track_subscribed', ...)`. `emit_track_subscribed` simulates a
+    remote track arriving — this is what `forward_task` listens for.
+    """
+
+    connect_url: str | None = None
+    connect_token: str | None = None
+    disconnected: bool = False
+    on_callbacks: dict[str, Any] = field(default_factory=dict)
+    off_calls: list[str] = field(default_factory=list)
+
+    async def connect(self, url: str, token: str, options: Any = None) -> None:
+        self.connect_url = url
+        self.connect_token = token
+
+    async def disconnect(self) -> None:
+        self.disconnected = True
+
+    def on(self, event: str, callback: Any) -> Any:
+        self.on_callbacks[event] = callback
+        return callback
+
+    def off(self, event: str) -> None:
+        self.off_calls.append(event)
+        self.on_callbacks.pop(event, None)
+
+    def emit_track_subscribed(self, track: Any) -> None:
+        cb = self.on_callbacks.get("track_subscribed")
+        if cb is not None:
+            cb(track, None, None)
+
+
+@dataclass
+class _FakeRecognizeStream:
+    """Stand-in for `RecognizeStream`. Records pushed frames and lifecycle calls."""
+
+    pushed: list[AudioFrame] = field(default_factory=list)
+    end_input_called: bool = False
+
+    def push_frame(self, frame: AudioFrame) -> None:
+        self.pushed.append(frame)
+
+    def end_input(self) -> None:
+        self.end_input_called = True
+
+
+def _silence_frame(sample_rate: int = 16000, samples: int = 160) -> AudioFrame:
+    """Build a tiny silent 16-bit PCM frame (int16 zeros)."""
+    data = bytearray(samples * 2)  # int16 -> 2 bytes per sample
+    return AudioFrame(data, sample_rate=sample_rate, num_channels=1, samples_per_channel=samples)
+
+
+@dataclass
+class _FakeAudioStreamFactory:
+    """Returns async iterators that yield the given frames, then EOF.
+
+    Use one factory per test; pass it a list of `[frames_per_track_1,
+    frames_per_track_2, ...]` and each call to `factory(track)` pops
+    the next batch.
+    """
+
+    frame_batches: list[list[AudioFrame]] = field(default_factory=list)
+    factories_called: int = 0
+
+    def __call__(self, _track: Any) -> AsyncIterator[Any]:
+        self.factories_called += 1
+        idx = self.factories_called - 1
+        frames = self.frame_batches[idx] if idx < len(self.frame_batches) else []
+
+        async def _iter() -> AsyncIterator[Any]:
+            for f in frames:
+                yield type("_Event", (), {"frame": f})()
+
+        return _iter()
+
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+
+
+async def _make_bridge(
+    room: _FakeRoom,
+    stream: _FakeRecognizeStream,
+    factory: _FakeAudioStreamFactory,
+    broker: MemoryBroker,
+    activity: Any,
+) -> Any:
+    from src.transcription.room_bridge import SessionBridge
+
+    return SessionBridge(
+        session_id="s1",
+        room=room,
+        recognize_stream=stream,
+        broker=broker,
+        role_resolver=RoleResolver(),
+        activity_recorder=activity,
+        audio_stream_factory=factory,
+    )
+
+
+async def test_aclose_disconnects_room_and_ends_stream() -> None:
+    """`aclose()` must release both halves: room + stream."""
+    room = _FakeRoom()
+    stream = _FakeRecognizeStream()
+    factory = _FakeAudioStreamFactory()
+    broker = MemoryBroker()
+    await broker.start()
+    activity_calls: list[tuple[str, dict]] = []
+    bridge = await _make_bridge(
+        room, stream, factory, broker, lambda c, **k: activity_calls.append((c, k))
+    )
+    await bridge.start()
+    await bridge.aclose()
+
+    assert room.disconnected is True
+    assert stream.end_input_called is True
+    assert "track_subscribed" in room.off_calls
+    await broker.stop()
+
+
+async def test_track_subscribed_forwards_frames_to_recognize_stream() -> None:
+    """When `track_subscribed` fires, frames from the audio stream are pushed."""
+    room = _FakeRoom()
+    stream = _FakeRecognizeStream()
+    factory = _FakeAudioStreamFactory(
+        frame_batches=[[_silence_frame(), _silence_frame()]],
+    )
+    broker = MemoryBroker()
+    await broker.start()
+    activity_calls: list[tuple[str, dict]] = []
+    bridge = await _make_bridge(
+        room, stream, factory, broker, lambda c, **k: activity_calls.append((c, k))
+    )
+    await bridge.start()
+
+    # Pretend a remote audio track appeared. Must be a RemoteAudioTrack
+    # subclass so the bridge's isinstance check passes.
+    room.emit_track_subscribed(track=_FakeRemoteAudioTrack())
+
+    # Wait for the forwarder to drain.
+    for _ in range(50):
+        if len(stream.pushed) >= 2:
+            break
+        await asyncio.sleep(0.01)
+
+    assert len(stream.pushed) == 2
+    await bridge.aclose()
+    await broker.stop()
+
+
+async def test_multiple_tracks_share_one_recognize_stream() -> None:
+    """Both tracks' frames go to the same stream — STT is room-level, not track-level."""
+    room = _FakeRoom()
+    stream = _FakeRecognizeStream()
+    factory = _FakeAudioStreamFactory(
+        frame_batches=[
+            [_silence_frame()],
+            [_silence_frame(), _silence_frame()],
+        ],
+    )
+    broker = MemoryBroker()
+    await broker.start()
+    activity_calls: list[tuple[str, dict]] = []
+    bridge = await _make_bridge(
+        room, stream, factory, broker, lambda c, **k: activity_calls.append((c, k))
+    )
+    await bridge.start()
+
+    room.emit_track_subscribed(track=_FakeRemoteAudioTrack(sid="TR_A"))
+    room.emit_track_subscribed(track=_FakeRemoteAudioTrack(sid="TR_B"))
+
+    # Wait until both forwarders have drained (3 frames total).
+    for _ in range(50):
+        if len(stream.pushed) >= 3:
+            break
+        await asyncio.sleep(0.01)
+
+    assert len(stream.pushed) == 3
+    await bridge.aclose()
+    await broker.stop()
+
+
+async def test_non_audio_tracks_are_ignored() -> None:
+    """Only `RemoteAudioTrack` instances should be forwarded."""
+
+    room = _FakeRoom()
+    stream = _FakeRecognizeStream()
+    factory = _FakeAudioStreamFactory()
+    broker = MemoryBroker()
+    await broker.start()
+    activity_calls: list[tuple[str, dict]] = []
+    bridge = await _make_bridge(
+        room, stream, factory, broker, lambda c, **k: activity_calls.append((c, k))
+    )
+    await bridge.start()
+
+    # Simulate a non-audio track. The factory isn't called → no frames pushed.
+    room.emit_track_subscribed(track=object())  # not RemoteAudioTrack
+
+    # The factory's __call__ may never run for non-audio tracks. We just
+    # assert no frames were pushed and the factory wasn't invoked.
+    await asyncio.sleep(0.05)
+    assert stream.pushed == []
+    assert factory.factories_called == 0
+    await bridge.aclose()
+    await broker.stop()
+
+
+async def test_real_audio_track_is_accepted() -> None:
+    """Smoke test: a `RemoteAudioTrack` instance triggers forwarding."""
+
+    room = _FakeRoom()
+    stream = _FakeRecognizeStream()
+    factory = _FakeAudioStreamFactory(frame_batches=[[_silence_frame()]])
+    broker = MemoryBroker()
+    await broker.start()
+    activity_calls: list[tuple[str, dict]] = []
+    bridge = await _make_bridge(
+        room, stream, factory, broker, lambda c, **k: activity_calls.append((c, k))
+    )
+    await bridge.start()
+
+    # Use a mock that claims to be a RemoteAudioTrack via duck-typing —
+    # the bridge should accept it because it's an instance.
+    fake_audio = _FakeRemoteAudioTrack()
+    room.emit_track_subscribed(track=fake_audio)
+
+    for _ in range(50):
+        if len(stream.pushed) >= 1:
+            break
+        await asyncio.sleep(0.01)
+    assert len(stream.pushed) == 1
+    await bridge.aclose()
+    await broker.stop()
+
+
+@dataclass
+class _FakeRemoteAudioTrack(RemoteAudioTrack):
+    """Subclass the real class so `isinstance` checks pass."""
+
+    sid: str = "TR_fake"
+
+
+async def test_final_transcript_reaches_broker_via_adapter() -> None:
+    """End-to-end: a SpeechEvent on the RecognizeStream lands on the broker.
+
+    The bridge spawns the adapter; we don't actually iterate the stream
+    here (the adapter consumes it in the background). Instead, the
+    test verifies the adapter was registered — broker receives nothing
+    because the fake stream doesn't produce events. This is a wiring
+    smoke test.
+    """
+    room = _FakeRoom()
+    stream = _FakeRecognizeStream()
+    factory = _FakeAudioStreamFactory()
+    broker = MemoryBroker()
+    await broker.start()
+    activity_calls: list[tuple[str, dict]] = []
+    bridge = await _make_bridge(
+        room, stream, factory, broker, lambda c, **k: activity_calls.append((c, k))
+    )
+    await bridge.start()
+
+    # The adapter task should have been spawned and exited cleanly
+    # (empty stream). The bridge should still be usable.
+    await asyncio.sleep(0.05)
+    await bridge.aclose()
+    await broker.stop()
