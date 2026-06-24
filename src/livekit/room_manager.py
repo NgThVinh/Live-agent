@@ -92,10 +92,9 @@ class LiveKitRoomManager:
         # STT is built per-bridge so each session gets its own stream.
         # The factory import is deferred to avoid a circular import at
         # module load (settings → factory → bridge → manager).
-        from src.config import get_settings
+        from src.config import settings
         from src.transcription.factory import build_stt
 
-        settings = get_settings()
         stt = build_stt(settings)
         return await SessionBridge.create(
             session_id,
