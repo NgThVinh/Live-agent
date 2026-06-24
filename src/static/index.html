@@ -1633,18 +1633,17 @@
   <!-- Toast -->
   <div class="toast" id="toast"></div>
 
-  <!-- LiveKit JS client SDK. Provides Room, LocalAudioTrack, AudioSource,
-       AudioFrame. The UMD build exposes `LivekitClient` on `window`. -->
+  <!-- LiveKit JS client SDK. Provides Room, createLocalAudioTrack,
+       RemoteAudioTrack. The UMD build exposes `LivekitClient` on `window`. -->
   <script src="https://unpkg.com/livekit-client@2.5.7/dist/livekit-client.umd.js"></script>
 
   <script>
     // Alias the UMD global to the names we use in the rest of the file.
-    // The library exports `Room` as the default LiveKitRoom class;
-    // `AudioSource`, `LocalAudioTrack`, and `AudioFrame` are siblings.
+    // The library exports `Room` as the default LiveKitRoom class and
+    // `createLocalAudioTrack(MediaStreamTrack)` for publishing tracks
+    // derived from a MediaStream (WebAudio destinations, file playback, etc).
     const LiveKitRoom = window.LivekitClient.Room;
-    const LiveKitAudioSource = window.LivekitClient.AudioSource;
-    const LiveKitLocalAudioTrack = window.LivekitClient.LocalAudioTrack;
-    const LiveKitAudioFrame = window.LivekitClient.AudioFrame;
+    const LiveKitCreateLocalAudioTrack = window.LivekitClient.createLocalAudioTrack;
     /* ──────────────────────────────────────────────────────────────
        State
        ────────────────────────────────────────────────────────────── */
@@ -1690,6 +1689,8 @@
       file: null,           // { name, size, type, duration_s, sample_rate, channels, pcm: Int16Array }
       filePlayAbort: false, // set true to halt the streaming loop
       fileChunkCount: 0,    // chunks sent in current playback
+      fileAudioCtx: null,   // AudioContext driving the published track
+      fileAudioSource: null,// AudioBufferSourceNode (stop() ends playback)
 
       // Mic RMS history (rolling ~10s for inspector sparkline)
       rmsHistory: [],
@@ -3171,12 +3172,21 @@
     function stopFilePlayback() {
       state.filePlayAbort = true;       // halt the streaming loop
       state.filePaused = false;
+      // Stop the WebAudio source if one is active — this triggers an
+      // `onended` event so the playback loop cleans itself up.
+      if (state.fileAudioSource) {
+        try { state.fileAudioSource.stop(); } catch (_) {}
+        state.fileAudioSource = null;
+      }
+      if (state.fileAudioCtx) {
+        state.fileAudioCtx.close().catch(() => {});
+        state.fileAudioCtx = null;
+      }
       if (state.fileLkTrack) { try { state.fileLkTrack.stop(); } catch (_) {} state.fileLkTrack = null; }
       if (state.fileLkRoom) {
         try { state.fileLkRoom.disconnect(); } catch (_) {}
         state.fileLkRoom = null;
       }
-      state.fileLkSource = null;
     }
 
     // ── File playback: a self-contained state machine ──
@@ -3347,14 +3357,50 @@
         return;
       }
 
-      // Create a custom AudioSource + LocalAudioTrack for the file.
-      const source = new LiveKitAudioSource(f.sample_rate, 1);
-      const track = new LiveKitLocalAudioTrack(source);
+      // Build a MediaStream from WebAudio: the file's PCM (Int16) is
+      // converted to Float32 and routed through an AudioBufferSourceNode
+      // into a MediaStreamAudioDestinationNode. The destination's track
+      // is what we publish via `createLocalAudioTrack(MediaStreamTrack)`.
+      //
+      // Why not `AudioSource`? The browser UMD build of livekit-client
+      // (v2.5.7) does not export `AudioSource`/`AudioFrame` — those are
+      // server-side concepts. The supported browser-side pattern for
+      // "publish audio from JS" is exactly this WebAudio + MediaStream
+      // approach.
+      let audioCtx;
+      let destination;
+      let bufSource;
+      let track;
       try {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)({
+          sampleRate: f.sample_rate,
+        });
+        destination = audioCtx.createMediaStreamDestination();
+
+        // Int16 PCM16 → Float32 in [-1, 1] for WebAudio.
+        const float32 = new Float32Array(f.pcm.length);
+        for (let i = 0; i < f.pcm.length; i++) float32[i] = f.pcm[i] / 32768;
+
+        const buffer = audioCtx.createBuffer(1, float32.length, f.sample_rate);
+        buffer.copyToChannel(float32, 0);
+
+        bufSource = audioCtx.createBufferSource();
+        bufSource.buffer = buffer;
+        bufSource.connect(destination);
+        // Start suspended so we can resume on first audio gesture if
+        // the browser auto-suspended the context (Chrome's autoplay
+        // policy). We resume immediately on Play.
+        await audioCtx.resume();
+
+        // Publish the destination's audio track. livekit-client's
+        // `createLocalAudioTrack(MediaStreamTrack)` is the supported
+        // entry point for non-microphone tracks in the browser build.
+        track = await LiveKitCreateLocalAudioTrack(destination.stream.getAudioTracks()[0]);
         await lkRoom.localParticipant.publishTrack(track);
       } catch (e) {
         toast('publish error: ' + e.message);
         setFileStatus('publish failed', 'error');
+        try { if (audioCtx) await audioCtx.close(); } catch (_) {}
         try { await lkRoom.disconnect(); } catch (_) {}
         state.fileLkRoom = null;
         return;
@@ -3362,120 +3408,118 @@
 
       state.filePlayAbort = false;
       state.filePaused = false;
-      state.fileLkSource = source;
       state.fileLkTrack = track;
+      state.fileAudioCtx = audioCtx;
+      state.fileAudioSource = bufSource;
       $('#fpPlay').disabled = true;
       $('#fpPause').disabled = false;
       setFileStatus('streaming', 'streaming');
       logEvent({ type: 'audio', stage: 'ai', msg: 'file LiveKit track published · streaming ' + f.name });
 
-      streamFileChunks(source, f.pcm, f.sample_rate).then(() => {
-        try { track.stop(); } catch (_) {}
-        try { lkRoom.disconnect(); } catch (_) {}
-        state.fileLkRoom = null;
-        state.fileLkSource = null;
-        state.fileLkTrack = null;
-        $('#fpPlay').disabled = false;
-        $('#fpPause').disabled = true;
-        if ($('#fpStatus') && $('#fpStatus').classList.contains('done')) {
-          $('#fpBarFill').classList.add('done');
-        }
-      }).catch((e) => {
-        logEvent({ type: 'audio', stage: 'ai', msg: 'file playback failed · ' + e.message });
-        setFileStatus('error', 'error');
-        try { track.stop(); } catch (_) {}
-        try { lkRoom.disconnect(); } catch (_) {}
-        state.fileLkRoom = null;
-        state.fileLkSource = null;
-        state.fileLkTrack = null;
-        $('#fpPlay').disabled = false;
-        $('#fpPause').disabled = true;
+      // Start the buffer source. WebAudio schedules it in real time;
+      // pause/resume is just `audioCtx.suspend()/resume()`. When the
+      // buffer ends naturally we mark the run done.
+      bufSource.start();
+      const durationSamples = f.pcm.length;
+      const sampleRate = f.sample_rate;
+
+      runFilePlaybackUI(durationSamples, sampleRate).then(() => {
+        // Natural completion — buffer source reached end-of-buffer.
+        setFileStatus('done', 'done');
+        $('#fpBarFill').classList.add('done');
+        logEvent({ type: 'audio', stage: 'ai', msg: 'file playback complete · ' + fmtTime(durationSamples / sampleRate) });
+        cleanupAfterPlayback('done');
+      }).catch(() => {
+        // Aborted via stopFilePlayback — status was already set there.
+        cleanupAfterPlayback('stopped');
       });
     }
 
-    async function streamFileChunks(source, pcm, sampleRate) {
-      const chunkSamples = 1600; // 100ms at 16kHz — pace regardless of source rate
-      const total = pcm.length;
-      let seq = 0;
-      const startWall = Date.now();
-      let firstSendWall = null;
-
-      for (let i = 0; i < total; i += chunkSamples) {
-        if (state.filePlayAbort) break;
-        // Allow pause
-        while (state.filePaused && !state.filePlayAbort) {
-          await new Promise(r => setTimeout(r, 50));
-        }
-        const slice = pcm.subarray(i, Math.min(i + chunkSamples, total));
-        const isFinal = (i + chunkSamples) >= total;
-
-        // Build a LiveKit AudioFrame and push into the source.
-        // `slice` is Int16Array; AudioFrame expects bytes (Uint8Array
-        // view of the same buffer).
-        const bytes = new Uint8Array(slice.buffer, slice.byteOffset, slice.byteLength);
-        const frame = new LiveKitAudioFrame(
-          bytes,
-          sampleRate,
-          1,
-          slice.length,
-        );
-        try {
-          await source.captureFrame(frame);
-          if (firstSendWall == null) firstSendWall = Date.now();
-        } catch (e) {
-          logEvent({ type: 'audio', stage: 'ai', msg: 'captureFrame failed at #' + seq + ' · ' + e.message });
-          break;
-        }
-        seq++;
-
-        // RMS for VU meter + ingress sparkline — mirrors live mic UX.
-        let sumSq = 0;
-        for (let k = 0; k < slice.length; k++) { const v = slice[k]; sumSq += v * v; }
-        const rms = Math.sqrt(sumSq / Math.max(1, slice.length)) / 32768;
-        const vu = Math.min(100, Math.round(rms * 200));
-        const vuEl = $('#vuFill'); if (vuEl) vuEl.style.width = vu + '%';
-        const nowPerf = performance.now();
-        state.rmsHistory.push({ t: nowPerf, v: rms });
-        while (state.rmsHistory.length && nowPerf - state.rmsHistory[0].t > 10000) state.rmsHistory.shift();
-
-        pushIngressLog({ source: 'file', seq, bytes: slice.byteLength, final: isFinal });
-        if (seq === 1 || seq % 10 === 0 || isFinal) {
-          logEvent({ type: 'audio', stage: 'ai', msg: 'file chunk #' + seq + ' · ' + (slice.length / (sampleRate / 1000)).toFixed(0) + 'ms' + (isFinal ? ' · FINAL' : '') });
-        }
-
-        // Progress UI
-        const elapsedAudio = i / sampleRate + slice.length / sampleRate;
-        const elapsedWall = (Date.now() - startWall) / 1000;
-        $('#fpNow').textContent = fmtTime(elapsedAudio);
-        $('#fpChunks').textContent = String(seq);
-        const pct = Math.min(100, ((i + slice.length) / total) * 100);
-        $('#fpBarFill').style.width = pct.toFixed(1) + '%';
-
-        // Pace chunks to realtime (100ms per chunk). Skip pacing when
-        // paused (the pause loop above handles resumption).
-        if (!state.filePaused) {
-          const desired = (seq * 100) - elapsedWall * 1000;
-          await new Promise(r => setTimeout(r, Math.max(0, desired)));
-        }
+    function cleanupAfterPlayback(reason) {
+      if (state.fileLkTrack) { try { state.fileLkTrack.stop(); } catch (_) {} state.fileLkTrack = null; }
+      if (state.fileLkRoom) {
+        try { state.fileLkRoom.disconnect(); } catch (_) {}
+        state.fileLkRoom = null;
       }
-
-      // Status transitions — driven by what actually happened.
-      if (state.filePlayAbort) {
-        logEvent({ type: 'audio', stage: 'ai', msg: 'file playback aborted at chunk #' + seq });
-        setFileStatus('aborted', 'paused');
-      } else if (isFinalReached(total, seq, chunkSamples)) {
-        logEvent({ type: 'audio', stage: 'ai', msg: 'file playback complete · ' + seq + ' chunks · ' + fmtTime(total / sampleRate) });
-        setFileStatus('done', 'done');
-      } else {
-        logEvent({ type: 'audio', stage: 'ai', msg: 'file playback stopped at chunk #' + seq });
-        setFileStatus('stopped', 'paused');
+      if (state.fileAudioCtx) {
+        state.fileAudioCtx.close().catch(() => {});
+        state.fileAudioCtx = null;
       }
-      // Don't auto-close the overlay — leave the preview visible so
-      // the user can replay or close. Tearing down recMode happens only
-      // when the user clicks ✕ Close.
+      state.fileAudioSource = null;
+      $('#fpPlay').disabled = false;
+      $('#fpPause').disabled = true;
     }
-    function isFinalReached(total, seq, chunkSamples) {
-      return seq > 0 && seq * chunkSamples >= total - chunkSamples;
+
+    // UI loop driven by `audioContext.currentTime`. Updates the progress
+    // bar, VU meter, and ingress sparkline at ~30Hz while audio plays.
+    // Resolves when the source reaches end-of-buffer; rejects when
+    // `filePlayAbort` is set (i.e. the user clicked Cancel).
+    function runFilePlaybackUI(durationSamples, sampleRate) {
+      return new Promise((resolve, reject) => {
+        const startTime = state.fileAudioCtx.currentTime;
+        const tickMs = 33;
+        let rafId = null;
+        let chunkSeq = 0;
+        let lastVuLogT = 0;
+
+        const tick = () => {
+          if (state.filePlayAbort) {
+            logEvent({ type: 'audio', stage: 'ai', msg: 'file playback aborted at chunk #' + chunkSeq });
+            setFileStatus('aborted', 'paused');
+            reject(new Error('aborted'));
+            return;
+          }
+          const elapsedS = state.fileAudioCtx.currentTime - startTime;
+          const samplePos = Math.min(durationSamples, Math.floor(elapsedS * sampleRate));
+          const pct = Math.min(100, (samplePos / durationSamples) * 100);
+          $('#fpBarFill').style.width = pct.toFixed(1) + '%';
+          $('#fpNow').textContent = fmtTime(elapsedS);
+
+          // Approximate "chunk" boundaries at 100ms increments so the
+          // ingress log + chunk counter still increment at a familiar
+          // cadence.
+          const seq = Math.floor(elapsedS * 10);
+          if (seq > chunkSeq) {
+            chunkSeq = seq;
+            $('#fpChunks').textContent = String(seq);
+            const isFinal = samplePos >= durationSamples;
+            pushIngressLog({ source: 'file', seq, bytes: 0, final: isFinal });
+            if (seq === 1 || seq % 10 === 0 || isFinal) {
+              logEvent({
+                type: 'audio',
+                stage: 'ai',
+                msg: 'file chunk #' + seq + ' · ' + (samplePos / sampleRate).toFixed(2) + 's' + (isFinal ? ' · FINAL' : ''),
+              });
+            }
+          }
+
+          // RMS over the last ~100ms of PCM (just for the VU meter).
+          const win = Math.min(sampleRate / 10, samplePos);
+          if (win > 0) {
+            const start = Math.max(0, samplePos - win);
+            // We don't keep `state.file.pcm` here to avoid walking the
+            // whole array every frame — it's still cheap at 16k samples.
+            let sumSq = 0;
+            for (let i = start; i < samplePos; i++) {
+              const v = state.file.pcm[i] / 32768;
+              sumSq += v * v;
+            }
+            const rms = Math.sqrt(sumSq / win);
+            const vu = Math.min(100, Math.round(rms * 200));
+            const vuEl = $('#vuFill'); if (vuEl) vuEl.style.width = vu + '%';
+            const nowPerf = performance.now();
+            state.rmsHistory.push({ t: nowPerf, v: rms });
+            while (state.rmsHistory.length && nowPerf - state.rmsHistory[0].t > 10000) state.rmsHistory.shift();
+          }
+
+          if (samplePos >= durationSamples) {
+            resolve();
+            return;
+          }
+          rafId = setTimeout(tick, tickMs);
+        };
+        rafId = setTimeout(tick, tickMs);
+      });
     }
 
     function mixToMono(audio) {
@@ -3540,6 +3584,16 @@
       state.filePaused = !state.filePaused;
       $('#fpPause').innerHTML = state.filePaused ? '▶ Resume' : '⏸ Pause';
       setFileStatus(state.filePaused ? 'paused' : 'streaming', state.filePaused ? 'paused' : 'streaming');
+      // Drive the AudioContext — when suspended, `currentTime` stops
+      // advancing, so the UI loop in runFilePlaybackUI naturally halts
+      // its progress updates too.
+      if (state.fileAudioCtx) {
+        if (state.filePaused) {
+          state.fileAudioCtx.suspend().catch(() => {});
+        } else {
+          state.fileAudioCtx.resume().catch(() => {});
+        }
+      }
     });
     $('#fpCancel').addEventListener('click', () => {
       stopFilePlayback();
