@@ -30,7 +30,6 @@ from typing import TYPE_CHECKING, Any
 
 from src.logger import logger
 from src.pubsub import MessageBroker
-from src.transcription.role_resolver import RoleResolver
 from src.transcription.room_bridge import SessionBridge
 
 if TYPE_CHECKING:
@@ -68,7 +67,6 @@ class LiveKitRoomManager:
         api_key: str,
         api_secret: str,
         broker: MessageBroker,
-        role_resolver: RoleResolver,
         http_session: Any | None = None,
         bridge_factory: BridgeFactory | None = None,
     ) -> None:
@@ -76,7 +74,6 @@ class LiveKitRoomManager:
         self._api_key = api_key
         self._api_secret = api_secret
         self._broker = broker
-        self._role_resolver = role_resolver
         # Optional shared aiohttp.ClientSession. Passed into the Deepgram
         # plugin so it doesn't try to fetch one from the agent-worker
         # `http_context` (which only works inside a livekit-agents job).
@@ -110,7 +107,6 @@ class LiveKitRoomManager:
             api_secret=self._api_secret,
             stt=stt,
             broker=self._broker,
-            role_resolver=self._role_resolver,
             activity_recorder=lambda *_args, **_kwargs: None,
         )
 

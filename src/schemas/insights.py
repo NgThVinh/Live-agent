@@ -7,9 +7,7 @@ from enum import Enum
 
 from pydantic import BaseModel, Field
 
-from src.schemas.transcript import SpeakerRole
-
-Speaker = str  # raw diarization label; role lives on `speaker_role`
+Speaker = str  # raw diarization label (e.g. "SPEAKER_00")
 
 
 class InsightType(str, Enum):
@@ -34,7 +32,6 @@ class InsightSource(BaseModel):
 
     session_id: str
     speaker: Speaker = Field(..., description="Raw diarization label (e.g. SPEAKER_00)")
-    speaker_role: SpeakerRole = SpeakerRole.OTHER
     start_ms: int
     end_ms: int
 

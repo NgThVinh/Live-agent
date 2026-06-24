@@ -17,7 +17,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from src.pubsub import MemoryBroker
-from src.transcription.role_resolver import RoleResolver
 
 
 @dataclass
@@ -61,7 +60,6 @@ async def _make_manager(
         api_key="APIkey1234567890ABCDEFGHIJKLMNOPQR",
         api_secret="APIsecret4567890abcdefghijklmnopqrstuvwxyzAB",
         broker=broker,
-        role_resolver=RoleResolver(),
         bridge_factory=factory,  # type: ignore[arg-type]
     )
 

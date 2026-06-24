@@ -23,7 +23,6 @@ without spinning up the broker machinery.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING
 
 from livekit.agents.stt import (
     RecognizeStream,
@@ -35,11 +34,6 @@ from livekit.agents.stt import (
 from src.logger import logger
 from src.pubsub import MessageBroker, topic_transcript
 from src.schemas.transcript import TranscriptSegment
-from src.transcription.role_resolver import RoleResolver
-
-if TYPE_CHECKING:
-    pass
-
 
 # Type alias for the activity recorder callback. Sessions pass in
 # `Worker.record_activity` (or a stand-in for tests).
@@ -53,15 +47,12 @@ class STTEventAdapter:
     ----------
     session_id
         The session these segments belong to; embedded in every
-        published `TranscriptSegment` and used by the role resolver.
+        published `TranscriptSegment`.
     recognize_stream
         The LiveKit `RecognizeStream` to drain. The adapter iterates
         `__aiter__` and exits when the stream raises `StopAsyncIteration`.
     broker
         The pub/sub broker to publish final transcripts to.
-    role_resolver
-        Maps `(speaker_id, is_primary)` → `SpeakerRole` (PATIENT /
-        PRACTITIONER / OTHER).
     activity_recorder
         Callback invoked for non-transcript activity events (VAD onsets,
         usage metrics). Tests pass a recorder; production wires this to
@@ -74,13 +65,11 @@ class STTEventAdapter:
         *,
         recognize_stream: RecognizeStream,
         broker: MessageBroker,
-        role_resolver: RoleResolver,
         activity_recorder: ActivityRecorder,
     ) -> None:
         self._session_id = session_id
         self._stream = recognize_stream
         self._broker = broker
-        self._role_resolver = role_resolver
         self._activity = activity_recorder
         self._topic = topic_transcript(session_id)
 
@@ -142,15 +131,13 @@ class STTEventAdapter:
         )
 
     def _to_segment(self, alt: SpeechData) -> TranscriptSegment:
-        role = self._role_resolver.resolve(
-            self._session_id,
-            alt.speaker_id,
-            is_primary=alt.is_primary_speaker,
-        )
+        # Raw speaker label only — no role resolution yet. When a role
+        # mapper is reintroduced, it will derive `speaker_role` from
+        # `alt.speaker_id` + `alt.is_primary_speaker` and the segment
+        # schema will gain that field again.
         return TranscriptSegment(
             session_id=self._session_id,
             speaker=alt.speaker_id or "",
-            speaker_role=role,
             kind=None,
             text=alt.text,
             start_ms=int(alt.start_time * 1000),

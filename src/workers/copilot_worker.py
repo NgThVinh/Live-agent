@@ -30,32 +30,30 @@ from src.workers.base import Worker
 def _build_prompt(snapshot, seg: TranscriptSegment) -> str:
     """Render the memory snapshot + new segment as a single user message.
 
-    The role of the speaker is the primary signal: when the patient
-    speaks, the copilot should suggest questions / action items for the
+    Speaker role is the primary signal: when the patient speaks, the
+    copilot should suggest questions / action items for the
     practitioner. When the practitioner speaks, the copilot should
-    surface supporting info or verify the decision.
+    surface supporting info or verify the decision. Without a role
+    mapper we still surface the raw diarization label so the model can
+    infer the conversation's flow.
     """
     lines: list[str] = []
-    role = seg.speaker_role.value
-    lines.append(f"New turn (speaker={seg.speaker}, role={role}): {seg.text!r}")
+    lines.append(f"New turn (speaker={seg.speaker}): {seg.text!r}")
     lines.append(
-        f"The {role} just spoke. "
-        + (
-            "Generate a 'suggested_question' for the practitioner or an 'action_item' (lab, exam, follow-up)."
-            if role == "patient"
-            else "Generate a 'suggested_response' that gives the practitioner supporting info, or a 'summary'."
-            if role == "practitioner"
-            else "Generate a 'summary' insight with any context that may matter."
-        )
+        "Determine what kind of insight would help the live agent: a "
+        "'suggested_question' or 'action_item' when the speaker sounds "
+        "like the patient, a 'suggested_response' or 'summary' when "
+        "the speaker sounds like the practitioner, otherwise a "
+        "'summary' with any context that may matter."
     )
     if snapshot.mid_term:
         lines.append("\nMid-term summaries so far:")
         for s in snapshot.mid_term[-3:]:
             lines.append(f"- {s.text}")
     if snapshot.short_term:
-        lines.append("\nRecent short-term turns (with role):")
+        lines.append("\nRecent short-term turns (with raw speaker label):")
         for t in snapshot.short_term[-5:]:
-            lines.append(f"  [{t.speaker_role.value}/{t.speaker}] {t.text}")
+            lines.append(f"  [{t.speaker}] {t.text}")
     if snapshot.long_term:
         lines.append("\nRelevant long-term facts:")
         for f in snapshot.long_term:
@@ -116,16 +114,15 @@ class CopilotWorker(Worker):
                 source=InsightSource(
                     session_id=seg.session_id,
                     speaker=seg.speaker,
-                    speaker_role=seg.speaker_role,
                     start_ms=seg.start_ms,
                     end_ms=seg.end_ms,
                 ),
             )
             await self.broker.publish(topic_insight(seg.session_id), insight)
             logger.info(
-                "Insight session={} role={} type={} urgency={} title={!r}",
+                "Insight session={} speaker={} type={} urgency={} title={!r}",
                 seg.session_id,
-                seg.speaker_role.value,
+                seg.speaker,
                 insight.type.value,
                 insight.urgency.value,
                 insight.title,

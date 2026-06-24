@@ -14,9 +14,11 @@ than mocking the class — iteration semantics are all we depend on.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
+import pytest
 from livekit.agents.language import LanguageCode
 from livekit.agents.stt import (
     RecognitionUsage,
@@ -26,8 +28,6 @@ from livekit.agents.stt import (
 )
 
 from src.pubsub import MemoryBroker, topic_transcript
-from src.schemas.transcript import SpeakerRole
-from src.transcription.role_resolver import RoleResolver
 
 
 @dataclass
@@ -102,7 +102,7 @@ def _make_event(
 
 
 async def test_final_transcript_publishes_one_segment_per_alternative() -> None:
-    """PRIMARY speaker → PATIENT, text/start/end/confidence flow through."""
+    """Raw `speaker_id` flows through; text/start/end/confidence too."""
     from src.transcription.event_adapter import STTEventAdapter
 
     stream = _FakeRecognizeStream(
@@ -125,7 +125,6 @@ async def test_final_transcript_publishes_one_segment_per_alternative() -> None:
         "s1",
         recognize_stream=stream,  # type: ignore[arg-type]
         broker=broker,
-        role_resolver=RoleResolver(),
         activity_recorder=activity,
     )
 
@@ -138,12 +137,43 @@ async def test_final_transcript_publishes_one_segment_per_alternative() -> None:
 
     assert seg.session_id == "s1"
     assert seg.speaker == "SPEAKER_00"
-    assert seg.speaker_role == SpeakerRole.PATIENT
     assert seg.text == "hello doctor"
     assert seg.start_ms == 1200
     assert seg.end_ms == 2400
     assert seg.confidence == 0.93
     assert seg.kind is None  # broker-path contract — no kind marker
+    await broker.stop()
+
+
+async def test_non_primary_speaker_label_passes_through() -> None:
+    """Raw `speaker_id` is surfaced verbatim — no role mapping yet."""
+    from src.transcription.event_adapter import STTEventAdapter
+
+    stream = _FakeRecognizeStream(
+        events=[
+            _make_event(
+                SpeechEventType.FINAL_TRANSCRIPT,
+                text="take two aspirin",
+                speaker_id="SPEAKER_01",
+                is_primary=False,
+            ),
+        ],
+    )
+    broker = MemoryBroker()
+    await broker.start()
+    activity = _ActivityRecorder()
+    adapter = STTEventAdapter(
+        "s1",
+        recognize_stream=stream,  # type: ignore[arg-type]
+        broker=broker,
+        activity_recorder=activity,
+    )
+
+    async with broker.subscribe(topic_transcript("s1")) as sub:
+        await adapter.run()
+        seg = await sub.get(timeout=1.0)
+
+    assert seg.speaker == "SPEAKER_01"
     await broker.stop()
 
 
@@ -167,7 +197,6 @@ async def test_interim_transcript_is_dropped() -> None:
         "s1",
         recognize_stream=stream,  # type: ignore[arg-type]
         broker=broker,
-        role_resolver=RoleResolver(),
         activity_recorder=activity,
     )
 
@@ -194,7 +223,6 @@ async def test_start_of_speech_records_activity() -> None:
         "s1",
         recognize_stream=stream,  # type: ignore[arg-type]
         broker=broker,
-        role_resolver=RoleResolver(),
         activity_recorder=activity,
     )
 
@@ -218,7 +246,6 @@ async def test_end_of_speech_records_activity() -> None:
         "s1",
         recognize_stream=stream,  # type: ignore[arg-type]
         broker=broker,
-        role_resolver=RoleResolver(),
         activity_recorder=activity,
     )
 
@@ -246,46 +273,12 @@ async def test_recognition_usage_records_audio_duration() -> None:
         "s1",
         recognize_stream=stream,  # type: ignore[arg-type]
         broker=broker,
-        role_resolver=RoleResolver(),
         activity_recorder=activity,
     )
 
     await adapter.run()
 
     assert activity.calls == [("stt_usage", {"audio_duration": 12.5})]
-    await broker.stop()
-
-
-async def test_non_primary_speaker_maps_to_practitioner() -> None:
-    """Non-primary speaker → PRACTITIONER by default."""
-    from src.transcription.event_adapter import STTEventAdapter
-
-    stream = _FakeRecognizeStream(
-        events=[
-            _make_event(
-                SpeechEventType.FINAL_TRANSCRIPT,
-                text="take two aspirin",
-                speaker_id="SPEAKER_01",
-                is_primary=False,
-            ),
-        ],
-    )
-    broker = MemoryBroker()
-    await broker.start()
-    activity = _ActivityRecorder()
-    adapter = STTEventAdapter(
-        "s1",
-        recognize_stream=stream,  # type: ignore[arg-type]
-        broker=broker,
-        role_resolver=RoleResolver(),
-        activity_recorder=activity,
-    )
-
-    async with broker.subscribe(topic_transcript("s1")) as sub:
-        await adapter.run()
-        seg = await sub.get(timeout=1.0)
-
-    assert seg.speaker_role == SpeakerRole.PRACTITIONER
     await broker.stop()
 
 
@@ -301,7 +294,6 @@ async def test_recognize_stream_eof_exits_cleanly() -> None:
         "s1",
         recognize_stream=stream,  # type: ignore[arg-type]
         broker=broker,
-        role_resolver=RoleResolver(),
         activity_recorder=activity,
     )
 
@@ -309,10 +301,3 @@ async def test_recognize_stream_eof_exits_cleanly() -> None:
     await adapter.run()
     assert activity.calls == []
     await broker.stop()
-
-
-# Late imports so the tests file can be parsed even if a dependency
-# wasn't yet installed at collection time.
-import asyncio  # noqa: E402
-
-import pytest  # noqa: E402

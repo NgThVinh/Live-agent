@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
 from livekit.rtc import AudioFrame
 from pydantic import BaseModel, Field
 
@@ -94,48 +94,3 @@ async def test_clear_memory(request: Request, body: MemoryAction) -> dict[str, s
     manager = request.app.state.worker_manager
     await manager.memory.clear_session(body.session_id)
     return {"status": "cleared", "session_id": body.session_id}
-
-
-class SetPractitionerAction(BaseModel):
-    session_id: str = Field(..., min_length=1)
-    speaker: str | None = Field(
-        None,
-        description=(
-            "Raw diarization label that the live agent speaks as. Pass null "
-            "to clear the override and fall back to the heuristic."
-        ),
-    )
-
-
-@router.post("/test/set-speaker")
-async def test_set_practitioner(
-    request: Request, body: SetPractitionerAction
-) -> dict[str, str]:
-    """Tell the role resolver which speaker label belongs to the practitioner.
-
-    In a real clinic, the doctor opens the UI and clicks 'I am SPEAKER_00'
-    (or the system infers it from 'Hello, I'm Dr. X'). For the POC this
-    endpoint exists so the dashboard can drive the same flow.
-    """
-    livekit_manager = request.app.state.livekit_manager
-    # The `RoleResolver` lives inside the LiveKitRoomManager. We expose
-    # it here for the dashboard convenience endpoint.
-    role_resolver = getattr(
-        livekit_manager, "_role_resolver", None  # noqa: SLF001
-    )
-    if role_resolver is None or not hasattr(role_resolver, "set_override"):
-        raise HTTPException(status_code=503, detail="Role resolver not configured")
-    if body.speaker:
-        from src.schemas.transcript import SpeakerRole
-
-        role_resolver.set_override(body.session_id, body.speaker, SpeakerRole.PRACTITIONER)
-        msg = f"Set practitioner label for {body.session_id} -> {body.speaker!r}"
-    else:
-        # Clear override for this speaker; we don't know which speaker
-        # to clear, so wipe the entire session's overrides — the
-        # endpoint is debug-only.
-        for speaker in list(role_resolver._overrides.get(body.session_id, {})):  # noqa: SLF001
-            role_resolver.clear_override(body.session_id, speaker)
-        msg = f"Cleared practitioner override for {body.session_id}"
-    logger.info(msg)
-    return {"status": "ok", "message": msg}

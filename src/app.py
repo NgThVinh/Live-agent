@@ -22,7 +22,6 @@ from src.livekit.room_manager import LiveKitRoomManager
 from src.logger import logger
 from src.memory import MemoryStore
 from src.pubsub import build_broker
-from src.transcription import RoleResolver
 from src.workers import WorkerManager
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -57,23 +56,20 @@ async def lifespan(app: FastAPI):
 
     # LiveKit-side wiring. Each per-session bridge is created on
     # demand by the egress WS / token / test endpoints via
-    # `LiveKitRoomManager.ensure_session()`. The `RoleResolver` maps
-    # diarization labels to semantic speaker roles for the downstream
-    # workers (gatekeeper, copilot, etc.).
-    role_resolver = RoleResolver()
+    # `LiveKitRoomManager.ensure_session()`. Raw diarization labels are
+    # surfaced as-is on TranscriptSegment.speaker; a role mapper will be
+    # reintroduced later.
     livekit_manager = LiveKitRoomManager(
         url=settings.livekit.URL,
         api_key=settings.livekit.API_KEY,
         api_secret=settings.livekit.API_SECRET,
         broker=broker,
-        role_resolver=role_resolver,
         http_session=http_session,
     )
 
     app.state.worker_manager = manager
     app.state.broker = broker
     app.state.memory = memory
-    app.state.role_resolver = role_resolver
     app.state.livekit_manager = livekit_manager
     app.state.http_session = http_session
 

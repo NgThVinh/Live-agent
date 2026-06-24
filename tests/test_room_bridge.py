@@ -27,7 +27,6 @@ from typing import Any
 from livekit.rtc import AudioFrame, RemoteAudioTrack
 
 from src.pubsub import MemoryBroker
-from src.transcription.role_resolver import RoleResolver
 
 # ---------------------------------------------------------------------------
 # Fakes
@@ -133,7 +132,6 @@ async def _make_bridge(
         room=room,
         recognize_stream=stream,
         broker=broker,
-        role_resolver=RoleResolver(),
         activity_recorder=activity,
         audio_stream_factory=factory,
     )
@@ -415,7 +413,6 @@ async def _make_lazy_bridge(
         room=room,
         stt=stt,
         broker=broker,
-        role_resolver=RoleResolver(),
         activity_recorder=activity,
         audio_stream_factory=factory,
     )

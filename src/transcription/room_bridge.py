@@ -38,7 +38,6 @@ from livekit.rtc import AudioStream, RemoteAudioTrack, Room, RoomOptions
 from src.logger import logger
 from src.pubsub import MessageBroker
 from src.transcription.event_adapter import ActivityRecorder, STTEventAdapter
-from src.transcription.role_resolver import RoleResolver
 
 if TYPE_CHECKING:
     from livekit.agents.stt import STT
@@ -116,7 +115,6 @@ class SessionBridge:
         session_id: str,
         room: _HasConnect,
         broker: MessageBroker,
-        role_resolver: RoleResolver,
         activity_recorder: ActivityRecorder,
         recognize_stream: RecognizeStream | None = None,
         stt: STT | None = None,
@@ -141,7 +139,6 @@ class SessionBridge:
         self._stt = stt
         self._stream: RecognizeStream | None = recognize_stream
         self._broker = broker
-        self._role_resolver = role_resolver
         self._activity = activity_recorder
         self._audio_stream_factory: AudioStreamFactory = (
             audio_stream_factory or _default_audio_stream_factory
@@ -176,7 +173,6 @@ class SessionBridge:
         api_secret: str,
         stt: STT,
         broker: MessageBroker,
-        role_resolver: RoleResolver,
         activity_recorder: ActivityRecorder,
         room_options: RoomOptions | None = None,
     ) -> SessionBridge:
@@ -192,7 +188,6 @@ class SessionBridge:
             room=room,
             stt=stt,
             broker=broker,
-            role_resolver=role_resolver,
             activity_recorder=activity_recorder,
             url=url,
             token=token,
@@ -216,7 +211,6 @@ class SessionBridge:
             self._session_id,
             recognize_stream=self._stream,
             broker=self._broker,
-            role_resolver=self._role_resolver,
             activity_recorder=self._activity,
         )
         self._adapter_task = asyncio.create_task(
@@ -246,7 +240,6 @@ class SessionBridge:
                 self._session_id,
                 recognize_stream=self._stream,
                 broker=self._broker,
-                role_resolver=self._role_resolver,
                 activity_recorder=self._activity,
             )
             self._adapter_task = asyncio.create_task(
@@ -277,7 +270,6 @@ class SessionBridge:
                 self._session_id,
                 recognize_stream=self._stream,
                 broker=self._broker,
-                role_resolver=self._role_resolver,
                 activity_recorder=self._activity,
             )
             self._adapter_task = asyncio.create_task(
@@ -444,7 +436,6 @@ class SessionBridge:
             self._session_id,
             recognize_stream=self._stream,
             broker=self._broker,
-            role_resolver=self._role_resolver,
             activity_recorder=self._activity,
         )
         self._adapter_task = asyncio.create_task(

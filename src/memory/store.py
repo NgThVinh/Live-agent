@@ -102,7 +102,6 @@ class MemoryStore:
         turn = ShortTermTurn(
             session_id=seg.session_id,
             speaker=seg.speaker,
-            speaker_role=seg.speaker_role,
             text=seg.text,
             end_ms=seg.end_ms,
         )

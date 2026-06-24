@@ -25,7 +25,6 @@ import pytest
 from src.pubsub import MemoryBroker, topic_transcript
 from src.schemas.transcript import TranscriptSegment
 from src.transcription.event_adapter import STTEventAdapter
-from src.transcription.role_resolver import RoleResolver
 
 _REQUIRED_ENV_FOR_SKIP = (
     "LIVEKIT_E2E_URL",
@@ -158,7 +157,7 @@ async def test_room_to_transcript_segment_round_trip() -> None:
         session_id=session_id,
         recognize_stream=recognize_stream,
         broker=broker,
-        role_resolver=RoleResolver(),
+        activity_recorder=lambda *_args, **_kwargs: None,
     )
     adapter_task = asyncio.create_task(adapter.run(), name="e2e-adapter")
 

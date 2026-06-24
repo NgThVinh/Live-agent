@@ -2366,7 +2366,6 @@
       entries.forEach(e => {
         const color = speakerColor(e.speaker);
         const rgbaBg = hexToRgba(color, 0.06);
-        const role = e.speaker_role || 'other';
         const ageMs = e.end_ms != null ? Math.max(0, now - (e.end_ms || 0)) : null;
         const ageStr = ageMs == null ? '—' :
           ageMs < 1000 ? ageMs + 'ms' :
@@ -2375,7 +2374,6 @@
         html += '<div class="head">';
         html += '<span class="speaker-dot" style="background:' + color + ';color:' + color + '"></span>';
         html += '<span class="speaker-name" style="color:' + color + '">' + esc(e.speaker) + '</span>';
-        html += '<span class="role-badge" style="color:' + color + '">' + esc(role) + '</span>';
         html += '<span class="age">' + esc(ageStr) + ' old<span class="blink"></span></span>';
         html += '</div>';
         html += '<div class="preview">' + esc(e.text_preview || '') + '</div>';
@@ -2573,7 +2571,6 @@
         html += '<div class="live-empty">awaiting audio…</div>';
       } else {
         items.forEach(seg => {
-          const role = seg.speaker_role || 'other';
           const color = speakerColor(seg.speaker);
           // Convert hex to rgba for translucent background — higher alpha on light theme for visibility
           const rgba = hexToRgba(color, 0.16);
@@ -2585,7 +2582,6 @@
           html += '<div class="card-meta">';
           html += '<span class="speaker-dot" style="background:' + color + ';color:' + color + '"></span>';
           html += '<span style="color:' + color + ';font-weight:600">' + esc(seg.speaker) + '</span>';
-          html += '<span class="role">' + esc(role) + '</span>';
           html += '<span style="margin-left:auto">' + (seg.produced_at ? fmtTs(seg.produced_at) : '—') + '</span>';
           html += '</div>';
           html += '<div class="card-body">' + esc(seg.text) + '</div>';
@@ -2690,7 +2686,6 @@
         shtml += '<div class="head">';
         shtml += '<span class="speaker-dot" style="background:' + color + '"></span>';
         shtml += '<span>' + esc(t.speaker || '—') + '</span>';
-        shtml += '<span class="muted">' + esc(t.speaker_role || '') + '</span>';
         shtml += '<span style="margin-left:auto">#' + (t.turn_index != null ? t.turn_index : '?') + '</span>';
         shtml += '</div>';
         shtml += '<div class="text">' + esc(t.text || '') + '</div>';

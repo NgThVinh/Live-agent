@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from src.schemas.transcript import SpeakerRole, TranscriptSegment
+from src.schemas.transcript import TranscriptSegment
 
 Tier = Literal["short", "mid", "long"]
 
@@ -17,7 +17,6 @@ class ShortTermTurn(BaseModel):
 
     session_id: str
     speaker: str  # raw diarization label
-    speaker_role: SpeakerRole = SpeakerRole.OTHER
     text: str
     end_ms: int
     added_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
@@ -54,7 +53,6 @@ def short_term_from_segment(seg: TranscriptSegment) -> ShortTermTurn:
     return ShortTermTurn(
         session_id=seg.session_id,
         speaker=seg.speaker,
-        speaker_role=seg.speaker_role,
         text=seg.text,
         end_ms=seg.end_ms,
     )
