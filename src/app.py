@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from src.api.v1.agent_sse import router as agent_sse_router
 from src.api.v1.egress import router as egress_router
 from src.api.v1.history import router as history_router
 from src.api.v1.livekit_token import router as livekit_token_router
@@ -55,6 +56,12 @@ async def lifespan(app: FastAPI):
         batch_size=settings.persistent.BATCH_SIZE,
         batch_interval_ms=settings.persistent.BATCH_INTERVAL_MS,
     )
+    # If create_app was passed an override broker / persistent_store,
+    # use those instead of building fresh ones.
+    if hasattr(app.state, "broker"):
+        broker = app.state.broker
+    if hasattr(app.state, "persistent_store"):
+        persistent = app.state.persistent_store
     manager = WorkerManager(
         broker=broker,
         memory=memory,
@@ -81,9 +88,11 @@ async def lifespan(app: FastAPI):
     )
 
     app.state.worker_manager = manager
-    app.state.broker = broker
+    if not hasattr(app.state, "broker"):
+        app.state.broker = broker
     app.state.memory = memory
-    app.state.persistent_store = persistent
+    if not hasattr(app.state, "persistent_store"):
+        app.state.persistent_store = persistent
     app.state.form_extraction = manager.form_extraction
     app.state.livekit_manager = livekit_manager
     app.state.http_session = http_session
@@ -111,6 +120,8 @@ async def lifespan(app: FastAPI):
 def create_app(
     sessions_dir: Path | None = None,
     persistent_dir: Path | None = None,
+    broker: object | None = None,
+    persistent_store: object | None = None,
 ) -> FastAPI:
     app = FastAPI(
         title=settings.app.PROJECT_NAME,
@@ -122,6 +133,10 @@ def create_app(
         app.state.sessions_dir = sessions_dir
     if persistent_dir is not None:
         app.state.persistent_dir = persistent_dir
+    if broker is not None:
+        app.state.broker = broker
+    if persistent_store is not None:
+        app.state.persistent_store = persistent_store
     _register_routes(app)
     return app
 
@@ -138,6 +153,7 @@ def _register_routes(app: FastAPI) -> None:
     app.include_router(upload_router, prefix="/api/v1")
     app.include_router(livekit_token_router, prefix="/api/v1")
     app.include_router(history_router, prefix="/api/v1")
+    app.include_router(agent_sse_router, prefix="/api/v1")
 
     if _STATIC_DIR.exists():
         # Serve the operator console. We mount as a StaticFiles app for

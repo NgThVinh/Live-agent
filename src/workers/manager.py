@@ -12,6 +12,7 @@ without going through the broker.
 from __future__ import annotations
 
 import asyncio
+from typing import TYPE_CHECKING
 
 from src.config.scribe import GatekeeperSettings
 from src.logger import logger
@@ -23,6 +24,10 @@ from src.workers.context_worker import ContextWorker
 from src.workers.copilot_worker import CopilotWorker
 from src.workers.form_extraction_worker import FormExtractionWorker
 from src.workers.summarization_worker import SummarizationWorker
+
+if TYPE_CHECKING:
+    from src.agents.agui_event_bus import AGUIEventBus
+    from src.agents.form_registry import FormSpec
 
 
 class WorkerManager:
@@ -42,6 +47,7 @@ class WorkerManager:
         self._global_workers: list[Worker] = []
         self._started = False
         self.form_extraction: FormExtractionWorker | None = None
+        self._buses: dict[str, Any] = {}
 
     async def start(self) -> None:
         if self._started:
@@ -80,3 +86,25 @@ class WorkerManager:
         await self.broker.stop()
         self._started = False
         logger.info("WorkerManager stopped")
+
+    async def ensure_bus(
+        self,
+        session_id: str,
+        broker: MessageBroker,
+        persistent_store: PersistentStore,
+        form_spec: "FormSpec",
+    ) -> "AGUIEventBus":
+        bus = self._buses.get(session_id)
+        if bus is not None:
+            return bus
+        from src.agents.agui_event_bus import AGUIEventBus
+
+        bus = AGUIEventBus(
+            session_id=session_id,
+            broker=broker,
+            persistent_store=persistent_store,
+            form_spec=form_spec,
+        )
+        await bus.start()
+        self._buses[session_id] = bus
+        return bus
