@@ -26,7 +26,7 @@ from dataclasses import dataclass
 # Avoid a hard import of RoomPublisher here to keep this module
 # import-time cheap (RoomPublisher pulls livekit.rtc + livekit.api).
 # The TYPE_CHECKING import below is documentation only.
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from src.logger import logger
 from src.pubsub import MessageBroker
@@ -69,6 +69,7 @@ class LiveKitRoomManager:
         api_secret: str,
         broker: MessageBroker,
         role_resolver: RoleResolver,
+        http_session: Any | None = None,
         bridge_factory: BridgeFactory | None = None,
     ) -> None:
         self._url = url
@@ -76,6 +77,12 @@ class LiveKitRoomManager:
         self._api_secret = api_secret
         self._broker = broker
         self._role_resolver = role_resolver
+        # Optional shared aiohttp.ClientSession. Passed into the Deepgram
+        # plugin so it doesn't try to fetch one from the agent-worker
+        # `http_context` (which only works inside a livekit-agents job).
+        # The caller owns the session lifecycle; the manager just holds
+        # a reference for `_default_factory`.
+        self._http_session = http_session
         # Default factory builds a real SessionBridge. Tests override.
         self._factory: BridgeFactory = bridge_factory or self._default_factory
 
@@ -95,7 +102,7 @@ class LiveKitRoomManager:
         from src.config import settings
         from src.transcription.factory import build_stt
 
-        stt = build_stt(settings)
+        stt = build_stt(settings, http_session=self._http_session)
         return await SessionBridge.create(
             session_id,
             url=self._url,
@@ -182,7 +189,7 @@ class LiveKitRoomManager:
             entry = self._entries.pop(session_id)
             try:
                 await entry.bridge.aclose()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("Error closing bridge for {}: {}", session_id, exc)
 
     def active_sessions(self) -> list[str]:

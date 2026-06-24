@@ -9,9 +9,22 @@ detection is on or off.
 `use_vad` is not yet implemented (no Silero plugin added). When set, this
 factory will wrap with `StreamAdapter(STT, vad=SileroVAD())` to provide
 micro-segment control.
+
+Why `http_session` is passed in
+--------------------------------
+The Deepgram plugin (like all livekit-plugins) calls
+`livekit.agents.utils.http_context.http_session()` to get its
+`aiohttp.ClientSession`. That helper raises unless code runs inside a
+`livekit.agents` worker job context. We don't run the worker — we
+drive `STT.stream()` from FastAPI directly. The supported escape hatch
+is to provide our own `aiohttp.ClientSession` at plugin construction;
+its lifecycle is then our responsibility (create in app lifespan,
+close on shutdown).
 """
 
 from __future__ import annotations
+
+from typing import TYPE_CHECKING
 
 from livekit.agents.stt import STT
 from livekit.agents.stt.multi_speaker_adapter import MultiSpeakerAdapter
@@ -19,8 +32,15 @@ from livekit.plugins import deepgram
 
 from src.config import Settings
 
+if TYPE_CHECKING:
+    import aiohttp
 
-def build_stt(settings: Settings) -> STT:
+
+def build_stt(
+    settings: Settings,
+    *,
+    http_session: aiohttp.ClientSession | None = None,
+) -> STT:
     """Build the STT pipeline.
 
     Always uses Deepgram Nova-3 (or nova-3-medical) with diarization on.
@@ -34,6 +54,9 @@ def build_stt(settings: Settings) -> STT:
         # vad_events=True so we get END_OF_SPEECH events for downstream tracking
         vad_events=True,
         api_key=settings.deepgram.API_KEY or None,
+        # Bypass `livekit.agents.utils.http_context.http_session()` — we
+        # run outside the worker job context. The app owns the session.
+        http_session=http_session,
     )
 
     if settings.deepgram.PRIMARY_SPEAKER_DETECTION:

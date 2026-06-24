@@ -34,6 +34,17 @@ async def lifespan(app: FastAPI):
     """Start the broker + worker fleet + LiveKit room manager, register them on app.state."""
     logger.info("Booting {} v{}", settings.app.PROJECT_NAME, settings.app.VERSION)
 
+    # Own the aiohttp.ClientSession that livekit-plugins (Deepgram, etc.)
+    # would otherwise try to pull from `livekit.agents.utils.http_context`.
+    # That helper only works inside the worker job context, which we don't
+    # run — we drive STT.stream() from FastAPI. Per the plugin docs, the
+    # supported escape hatch is to pass our own session at plugin
+    # construction time. We open it here and close it on shutdown so the
+    # connector pool is reused across every bridge's stream lifetime.
+    import aiohttp
+
+    http_session = aiohttp.ClientSession()
+
     broker = build_broker()
     memory = MemoryStore()
     manager = WorkerManager(
@@ -56,6 +67,7 @@ async def lifespan(app: FastAPI):
         api_secret=settings.livekit.API_SECRET,
         broker=broker,
         role_resolver=role_resolver,
+        http_session=http_session,
     )
 
     app.state.worker_manager = manager
@@ -63,6 +75,7 @@ async def lifespan(app: FastAPI):
     app.state.memory = memory
     app.state.role_resolver = role_resolver
     app.state.livekit_manager = livekit_manager
+    app.state.http_session = http_session
 
     logger.info(
         "Ready. broker={} livekit_url={}",
@@ -75,6 +88,7 @@ async def lifespan(app: FastAPI):
         logger.info("Shutting down")
         await livekit_manager.aclose()
         await manager.stop()
+        await http_session.close()
 
 
 def create_app() -> FastAPI:
