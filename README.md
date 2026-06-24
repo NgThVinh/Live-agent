@@ -23,26 +23,29 @@ flow practical:
   auto-fills into the Outpatient Examination Form in real time.
 
 ```
- audio (WebSocket)
+ audio (browser mic or file)
      │
      ▼
+ LiveKit Cloud room (per session)
+     │  PCM 16 kHz mono, AudioStream
+     ▼
  ┌─────────────────────────────────────────────────────────────────┐
- │  FastAPI ingress  →  audio_stream.*  →  STT worker              │
- │                                       (mock | Deepgram Nova-3)  │
- │                                              │                  │
- │                                              ▼                  │
- │                                       transcript.*               │
- │                                              │                  │
- │                ┌─────────────────────────────┼─────────────┐    │
- │                ▼                             ▼             ▼    │
- │         context worker           gatekeeper → extractor        │
- │         (3-tier memory)           worker       worker          │
- │                │                  │  │           │             │
- │                │                  ▼  ▼           ▼             │
- │                │          trigger_llm_      form_update.*       │
- │                │          extraction.*      (auto-fill UI)      │
+ │  SessionBridge  ─► Deepgram STT plugin (Nova-3 / Medical)       │
+ │  (one per session)     ─► STTEventAdapter                      │
+ │                              │                                 │
+ │                              ▼                                 │
+ │                       transcript.*                              │
+ │                              │                                 │
+ │                ┌─────────────┼─────────────┐                   │
+ │                ▼             ▼             ▼                   │
+ │         context worker   gatekeeper → extractor worker         │
+ │         (3-tier memory)   worker       (PydanticAI+Gemini)      │
+ │                │          │  │           │                     │
+ │                │          ▼  ▼           ▼                     │
+ │                │  trigger_llm_      form_update.*              │
+ │                │  extraction.*      (auto-fill UI)             │
  │                ▼                             │             ▼    │
- │            memory store                insight.*   memory store  │
+ │            memory store                insight.*   memory store │
  │                              (PydanticAI+Gemini copilot)        │
  └─────────────────────────────────────────────────────────────────┘
                                               │
@@ -63,13 +66,13 @@ speaker diarization** to attribute every utterance.
 **Wire model.** Every transcript segment carries two speaker fields:
 
 * `speaker` — the raw label returned by the STT engine
-  (`SPEAKER_00`, `SPEAKER_01`, … from Deepgram / AssemblyAI; or
-  `agent_01` / `patient_01` from a channel-separated PBX).
-* `speaker_role` — the semantic role, decided by `RoleMapper`
+  (`SPEAKER_00`, `SPEAKER_01`, … from Deepgram; or `agent_01` /
+  `patient_01` from a channel-separated PBX).
+* `speaker_role` — the semantic role, decided by `RoleResolver`
   (`practitioner` | `patient` | `other`).
 
-`MockRoleMapper` (in `src/diarization/mock_mapper.py`) does two things
-in order:
+`RoleResolver` (in `src/transcription/role_resolver.py`) does two
+things in order:
 
 1. **Per-session override** — the practitioner clicks "I am SPEAKER_00"
    in the UI (or it's inferred from "Hello, I'm Dr. X" in production);
@@ -90,7 +93,7 @@ The copilot tailors insights by role:
 | `patient` | `suggested_question` for the practitioner or `action_item` (lab, exam, follow-up) |
 | `other` | `summary` with any context that may matter |
 
-For production, swap in `DeepgramRoleMapper` (or equivalent) that
+For production, swap in a `DeepgramRoleMapper` (or equivalent) that
 combines Deepgram's built-in `diarize=true` output with a one-tap
 "you're speaker N" UI gesture from the practitioner.
 
@@ -104,22 +107,15 @@ uv sync --all-groups --extra redis
 
 # 2. configure
 cp .env.example .env
-# set GEMINI_API_KEY in .env
-# set STT_DEEPGRAM_API_KEY in .env (only needed when STT_BACKEND=deepgram)
+# set GEMINI_API_KEY in .env (LLM)
+# set LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET in .env (audio transport)
+# set DEEPGRAM_API_KEY in .env (STT)
 
-# 3a. run with the mock STT (no API keys needed; scripted doctor-patient dialogue)
-STT_BACKEND=mock uv run clinical-scribe
+# 3. run
+uv run clinical-scribe
 # → http://localhost:8000   (OpenAPI at /docs)
 
-# 3b. run with real Deepgram STT (live mic + Vietnamese / English)
-STT_BACKEND=deepgram uv run clinical-scribe
-# open http://localhost:8000/ui/ → click 🎙 Start Listening → speak
-
-# 4. in another shell, push a fake audio stream (mock backend only)
-uv run python -m src.scripts.push_audio \
-    --session-id demo-001 --turns 8 --chunks-per-turn 2
-
-# 5. tail the insights the copilot produces
+# 4. in another shell, push a fake audio stream through the LiveKit room
 uv run python -m src.scripts.tail_insights --session-id demo-001
 
 # or open the operator console
@@ -128,8 +124,9 @@ open http://localhost:8000/ui/
 
 You should see a stream of `TranscriptSegment` panels (live captions) and
 `CopilotInsight` panels (action items like *"Initiate Acute Chest Pain
-Workup"*) flowing through. With `STT_BACKEND=deepgram`, the **🎙 Start
-Listening** button in the UI captures your microphone in real time;
+Workup"*) flowing through. With LiveKit + Deepgram configured, the
+**🎙 Start Listening** button in the UI connects to the LiveKit room
+and your microphone is forwarded to the scribe as a published track;
 transcripts stream into the live feed and clinically meaningful
 sentences auto-fill the **Outpatient Examination Form** panel on the
 right.
@@ -140,19 +137,21 @@ right.
 
 | Component | Where | Purpose |
 |-----------|-------|---------|
-| Audio ingress | `src/api/v1/ingress.py` | WebSocket `/sessions/{id}/audio`, validates `AudioChunk`, publishes to `audio_stream.{id}`. |
+| LiveKit transport | `src/livekit/` | `SessionBridge` joins a LiveKit Cloud room per session and subscribes to remote audio tracks. `LiveKitRoomManager` is a refcounted registry of bridges. `RoomPublisher` is the test-side counterpart that pushes synthesized audio into the room. |
+| LiveKit token issuer | `src/api/v1/livekit_token.py` | `POST /api/v1/sessions/{id}/token` mints a publisher JWT for the browser so it can `room.connect()` + `setMicrophoneEnabled()`. |
+| STT | `src/transcription/factory.py` + `livekit.plugins.deepgram` | `build_stt()` composes the Deepgram Nova-3 plugin with `MultiSpeakerAdapter` when `DEEPGRAM_PRIMARY_SPEAKER_DETECTION=true`. |
+| STT → broker | `src/transcription/event_adapter.py` | Drains `SpeechEvent`s from a LiveKit `RecognizeStream`, publishes `TranscriptSegment`s to `transcript.*`. Drops partial / preflight transcripts; emits activity counters for the dashboard. |
 | Insights egress | `src/api/v1/egress.py` | WebSocket `/sessions/{id}/insights`, fans in `transcript.{id}` + `insight.{id}` + `form_update.{id}` and ships them to the dashboard as one merged stream. |
-| Pub/sub broker | `src/pubsub/` | `MessageBroker` protocol with `MemoryBroker` (POC default) and `RedisBroker` (scale-out). Topics: `audio_stream.*`, `transcript.*`, `insight.*`, `form_update.*`, `trigger_llm_extraction.*`, `context.summarize.*`. |
+| Pub/sub broker | `src/pubsub/` | `MessageBroker` protocol with `MemoryBroker` (POC default) and `RedisBroker` (scale-out). Topics: `transcript.*`, `insight.*`, `form_update.*`, `trigger_llm_extraction.*`, `context.summarize.*`. |
 | Multi-tier memory | `src/memory/` | Tier 1 ring buffer of recent turns; Tier 2 Gemini-generated rolling summaries (fired every N turns); Tier 3 static knowledge base. |
-| STT service | `src/transcription/` | `SttService` protocol with `MockSttService` (canned clinical dialogue, paced), `NoopSttService` (load tests), and **`DeepgramSttService`** (real streaming STT against Deepgram Nova-3 with diarization + adaptive VAD). |
+| Role resolver | `src/transcription/role_resolver.py` | Maps raw diarization labels (`SPEAKER_00`, etc.) to `practitioner` / `patient` / `other`, with a per-session override. |
 | Gemini copilot | `src/agents/copilot.py` | PydanticAI `Agent` with structured `CopilotAgentOutput` → `CopilotInsight` (summary / action item / coding hint / sentiment alert). |
 | Gemini summarizer | `src/agents/summarizer.py` | PydanticAI `Agent` with structured `SummaryAgentOutput` → `MidTermSummary`. |
 | Gemini extractor | `src/agents/extractor.py` | PydanticAI `Agent` with structured `ExtractionAgentOutput` → `FormUpdate`. Receives a gatekeeper release, returns a partial JSON to auto-fill the Outpatient Examination Form. |
 | Semantic gatekeeper | `src/workers/gatekeeper_worker.py` | Per-session buffer that holds low-value utterances (length < 4 words, no clinical keyword) and only releases to the extractor on a meaningful utterance. Zero LLM cost on filler. |
-| Live-mic UI | `src/static/index.html` + `src/static/audio-worklet.js` | Operator console + Outpatient Examination Form panel. `🎙 Start Listening` captures the browser mic via `AudioWorklet` (downsamples to 16 kHz PCM16), streams it to the ingress WebSocket, listens on the egress for `form_update.*`, and patches the form fields in real time. |
-| Workers | `src/workers/` | `SttWorker` (per session), `ContextWorker`, `CopilotWorker`, `SummarizationWorker`, **`GatekeeperWorker`**, **`ExtractionWorker`**. All driven by the broker. |
-| Worker manager | `src/workers/manager.py` | Owns worker lifecycles. Started by the FastAPI lifespan. |
-| Mock audio source | `src/scripts/push_audio.py` | CLI that streams a fake doctor–patient encounter to the ingress. |
+| Live-mic UI | `src/static/index.html` | Operator console + Outpatient Examination Form panel. `🎙 Start Listening` calls `POST /sessions/{id}/token`, joins the LiveKit room, and enables the mic. `🎵 File Playback` decodes the file client-side and pushes PCM frames through a custom `AudioSource`. |
+| Workers | `src/workers/` | `ContextWorker`, `CopilotWorker`, `SummarizationWorker`, `GatekeeperWorker`, `ExtractionWorker`. All driven by the broker. |
+| Worker manager | `src/workers/manager.py` | Owns the process-wide worker lifecycles. Started by the FastAPI lifespan. |
 | Insight tail | `src/scripts/tail_insights.py` | CLI that subscribes to the egress and pretty-prints the insights. |
 
 ---
@@ -165,8 +164,7 @@ publishes to others. The broker decouples them.
 
 | Topic | Publisher | Subscribers |
 |-------|-----------|-------------|
-| `audio_stream.{session_id}` | ingress | per-session `SttWorker` |
-| `transcript.{session_id}` | `SttWorker` | `ContextWorker`, `CopilotWorker`, `GatekeeperWorker`, dashboard |
+| `transcript.{session_id}` | `STTEventAdapter` (via `SessionBridge`) | `ContextWorker`, `CopilotWorker`, `GatekeeperWorker`, dashboard |
 | `trigger_llm_extraction.{session_id}` | `GatekeeperWorker` | `ExtractionWorker` |
 | `form_update.{session_id}` | `ExtractionWorker` | dashboard |
 | `insight.{session_id}` | `CopilotWorker` | dashboard |
@@ -194,32 +192,36 @@ processes.
 ### Speaker separation
 
 The design doc recommends **physical channel separation** rather than
-AI diarization. The `AudioChunk` schema therefore carries a `speaker`
-field (`"agent"` or `"patient"`) that the source (PBX, dual-mono
-capture, browser) is expected to stamp. The copilot agent can then
-distinguish doctor vs. patient turns in its prompts.
+AI diarization. In a channel-separated deployment the audio source
+(PBX, dual-mono capture, browser file playback) carries a per-channel
+label that the bridge forwards as the raw `speaker` field on each
+`TranscriptSegment`.
 
-When using the live mic (single ambient channel), the browser tags
-every chunk as `"MIC"`. If the STT backend is `Deepgram` with
-`diarize=true`, Deepgram returns per-word `speaker: int` labels which
-`DeepgramSttService` maps to the `SPEAKER_NN` form. The `RoleMapper`
-then resolves those to `practitioner` / `patient` / `other` exactly
-the same way it does for any other STT.
+When using the live mic (single ambient channel), the audio comes in
+as a single mixed stream. Deepgram's `diarize=true` returns per-word
+`speaker: int` labels that the STT plugin surfaces as `SPEAKER_NN`
+strings. The `RoleResolver` then maps those to
+`practitioner` / `patient` / `other` exactly the same way it does for
+any other STT. With `DEEPGRAM_PRIMARY_SPEAKER_DETECTION=true` the
+STT is wrapped with `MultiSpeakerAdapter` so the dominant speaker in
+each window is flagged on the resulting segment.
 
 ### Live-mic flow
 
 ```
-  Browser mic ─► AudioWorklet (downsample → 16 kHz PCM16)
-                      └─► WebSocket /sessions/{id}/audio
-                              └─► audio_stream.* ─► SttWorker
-                                                     └─► transcript.*
-                                                            ├─► CopilotWorker   → insight.*
-                                                            └─► GatekeeperWorker
-                                                                   └─► trigger_llm_extraction.*
-                                                                          └─► ExtractionWorker
-                                                                                 └─► form_update.*
-                                                                                        └─► WebSocket /sessions/{id}/insights
-                                                                                               └─► Auto-fill the Outpatient Examination Form
+  Browser mic ─► livekit-client (room.connect + setMicrophoneEnabled)
+                       └─► LiveKit Cloud room (session_id == room name)
+                               └─► SessionBridge subscribes (can_subscribe)
+                                      └─► AudioStream → Deepgram STT
+                                             └─► STTEventAdapter
+                                                    └─► transcript.*
+                                                           ├─► CopilotWorker   → insight.*
+                                                           └─► GatekeeperWorker
+                                                                  └─► trigger_llm_extraction.*
+                                                                         └─► ExtractionWorker
+                                                                                └─► form_update.*
+                                                                                       └─► WebSocket /sessions/{id}/insights
+                                                                                              └─► Auto-fill the Outpatient Examination Form
 ```
 
 The Gatekeeper holds short non-clinical utterances (length < 4 words,
@@ -246,35 +248,22 @@ subscription doesn't exist yet. Every `Worker` exposes
 |--------|------|-------------|
 | `GET`  | `/` | Redirects to `/ui/`. |
 | `GET`  | `/ui/` | Operator console (single-page dashboard with Live Mode and Outpatient Examination Form panels). |
-| `GET`  | `/ui/audio-worklet.js` | AudioWorklet processor loaded by the live-mic flow. |
 | `GET`  | `/docs` | OpenAPI / Swagger UI. |
 | `GET`  | `/api/v1/health` | Liveness. |
-| `GET`  | `/api/v1/status` | Component snapshot: broker, STT, memory, workers, Gemini. |
+| `GET`  | `/api/v1/status` | Component snapshot: broker, memory, workers, **LiveKit pipeline** (active sessions + per-bridge room_connected / audio_frames_received / recognize_stream_alive), Gemini. |
 | `GET`  | `/api/v1/sessions` | Session ids currently in memory. |
 | `GET`  | `/api/v1/sessions/{id}/memory` | Snapshot of all three memory tiers. |
 | `DELETE` | `/api/v1/sessions/{id}/memory` | Clear memory for a session. |
-| `POST` | `/api/v1/test/push` | Inject mock audio into the pipeline (used by the UI). |
+| `POST` | `/api/v1/sessions/{id}/token` | Mint a LiveKit publisher JWT for the browser. The server also pre-warms the per-session bridge. |
+| `POST` | `/api/v1/test/push` | Inject silent audio frames into the LiveKit room for the session. |
+| `POST` | `/api/v1/test/upload-audio` | Decode a base64 audio blob (WAV; MP3/OGG/FLAC if `pydub` is installed) and publish it through the room, paced by `chunk_ms`. |
 | `POST` | `/api/v1/test/clear-memory` | Same as `DELETE /memory` but POST for ergonomic UI use. |
-| `POST` | `/api/v1/test/set-speaker` | Tell the role mapper which raw label belongs to the practitioner. |
-| `WS`   | `/api/v1/sessions/{id}/audio` | Ingress. Send `AudioChunk` JSON. Receive `AudioAck` per chunk. |
+| `POST` | `/api/v1/test/set-speaker` | Tell the role resolver which raw label belongs to the practitioner. |
 | `WS`   | `/api/v1/sessions/{id}/insights` | Egress. Receive `{stream, payload}` JSON for each `TranscriptSegment`, `CopilotInsight`, **and `FormUpdate`** — the UI auto-fills the Outpatient Examination Form from the last stream. |
 
 OpenAPI docs at `/docs`, JSON schema at `/openapi.json`.
 
 ### Wire format
-
-**Ingress → server** (one `AudioChunk` per WebSocket text frame):
-
-```json
-{
-  "session_id": "demo-001",
-  "speaker": "agent",
-  "seq": 1,
-  "audio_b64": "<base64 PCM bytes>",
-  "sample_rate": 16000,
-  "is_final": true
-}
-```
 
 **Server → dashboard** (one `{stream, payload}` per WebSocket text frame):
 
@@ -334,16 +323,13 @@ list.
 | `PUBSUB_REDIS_URL` | `redis://localhost:6379/0` | Only used when `redis`. |
 | `MEMORY_SHORT_TERM_TURNS` | `10` | Tier 1 capacity. |
 | `MEMORY_SUMMARIZE_EVERY_N_TURNS` | `8` | Tier 2 trigger. |
-| `STT_BACKEND` | `mock` | `mock`, `noop`, or `deepgram`. |
-| `STT_CHUNK_DURATION_MS` | `600` | Mock pacing. |
-| `STT_DEEPGRAM_API_KEY` | — | Required when `STT_BACKEND=deepgram`. |
-| `STT_DEEPGRAM_MODEL` | `nova-3` | `nova-2`, `nova-2-medical`, `nova-3`, … |
-| `STT_DEEPGRAM_LANGUAGE` | `en` | e.g. `vi`, `en-US`. |
-| `STT_DEEPGRAM_SAMPLE_RATE` | `16000` | Hz. |
-| `STT_DEEPGRAM_ENCODING` | `linear16` | `linear16` only (validated). |
-| `STT_DEEPGRAM_INTERIM` | `true` | Yield partial transcripts. |
-| `STT_DEEPGRAM_UTTERANCE_END_MS` | `1000` | Adaptive VAD silence threshold (Deepgram fires `is_final=true` after this much silence). |
-| `STT_DEEPGRAM_KEYWORDS` | — | Comma-separated clinical keyterms; emitted as `keyterm=KW` (Nova-3) or `keywords=KW:2` (Nova-2/1). |
+| `LIVEKIT_URL` | `wss://your-project.livekit.cloud` | LiveKit Cloud project URL. |
+| `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` | — | Required for the per-session bridge to join the room (and for the browser JWT it mints). |
+| `DEEPGRAM_API_KEY` | — | Required for STT. |
+| `DEEPGRAM_MODEL` | `nova-3-medical` | `nova-3`, `nova-3-medical`, … |
+| `DEEPGRAM_LANGUAGE` | `en` | e.g. `vi`, `en-US`. |
+| `DEEPGRAM_PRIMARY_SPEAKER_DETECTION` | `true` | Wrap the STT with `MultiSpeakerAdapter` to flag the dominant speaker per window. |
+| `DEEPGRAM_USE_VAD` | `false` | Reserved for the future `StreamAdapter(SileroVAD)` wrapping. |
 | `GATEKEEPER_MIN_WORDS` | `4` | Segments with fewer words are buffered. |
 | `GATEKEEPER_MAX_BUFFER_MS` | `8000` | Force a flush if the buffer has been held this long. |
 | `GATEKEEPER_KEYWORDS` | (long list) | Comma-separated substring list — English + Vietnamese clinical terms by default. |
@@ -353,16 +339,23 @@ list.
 ## Tests
 
 ```bash
-uv run pytest -q        # all tests, runs in <2s
+uv run pytest -q        # all unit tests, runs in <5s
 uv run pytest -v        # verbose
+
+# End-to-end against a real LiveKit server (skipped by default):
+LIVEKIT_E2E=1 \
+LIVEKIT_E2E_URL=wss://your-livekit.example.com \
+LIVEKIT_E2E_API_KEY=... \
+LIVEKIT_E2E_API_SECRET=... \
+uv run pytest tests/e2e -v
 ```
 
-The pipeline test (`tests/test_pipeline.py`) monkey-patches
-`src.agents.build_copilot_agent` so it doesn't hit Gemini. The
-Deepgram unit + integration tests (`tests/test_stt_deepgram_*.py`)
-monkey-patch `AsyncDeepgramClient` so they never make a network call
-either — they exercise the protocol-marshalling and end-to-end wiring
-through the real broker and `SttWorker`.
+Unit tests inject fakes everywhere — `SessionBridge` is constructed
+with a fake Room, a fake `RecognizeStream`, and a fake `AudioStream`
+factory; the LiveKit token endpoint uses fakes for the room manager;
+the status endpoint tests swap in a `_FakeLiveKitManager`. Deepgram
+plugin wiring is exercised indirectly through the STT factory tests
+(which stub `livekit.plugins.deepgram.STT`).
 
 ---
 

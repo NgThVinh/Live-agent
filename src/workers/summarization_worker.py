@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 
-from src.config import settings
 from src.logger import logger
 from src.memory import MemoryStore
 from src.memory.models import MidTermSummary
@@ -36,9 +35,6 @@ class SummarizationWorker(Worker):
                     msg = await sub.get(timeout=0.5)
                 except asyncio.TimeoutError:
                     continue
-                # Pull the session_id from the topic. The msg is a stub
-                # segment envelope; we use it only as a trigger.
-                topic = sub.topic_pattern  # the subscription's own pattern
                 # Each delivery doesn't carry the source topic in the
                 # message broker abstraction, so we accept a tiny amount
                 # of redundancy and rely on the most recent trigger.

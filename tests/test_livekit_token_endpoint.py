@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 
 import jwt
 import pytest
@@ -41,11 +40,6 @@ def test_issue_browser_token_returns_jwt_with_publisher_grants(_env) -> None:
     with _build_client() as client:
         # Drop in a fake `livekit_manager` so we don't try to open a real
         # LiveKit room. The endpoint will still issue the JWT.
-        from src.livekit.room_manager import LiveKitRoomManager
-        from src.pubsub import MemoryBroker
-        from src.transcription.role_resolver import RoleResolver
-
-        broker = MemoryBroker()
 
         async def _noop_aclose() -> None:
             pass
