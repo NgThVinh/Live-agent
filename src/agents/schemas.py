@@ -35,12 +35,13 @@ class SummaryAgentOutput(BaseModel):
     )
 
 
-class ExtractionAgentOutput(BaseModel):
-    """Incremental extraction from a short transcript snippet.
+class OutpatientExamExtraction(BaseModel):
+    """Structured extraction for the Outpatient Examination Form.
 
-    Each field corresponds to a column in the Outpatient Examination Form.
-    The model is instructed to emit only the keys it can confidently fill
-    from the snippet; an empty payload means "no clinical signal here".
+    This is the agent's output for the `form.outpatient_exam` form type.
+    Each field corresponds to a column on the form. The model is
+    instructed to emit only the keys it can confidently fill from the
+    snippet; an empty payload means "no clinical signal here".
 
     Values are intentionally permissive (str OR list[str]) because the
     model may return either depending on the snippet shape:
@@ -66,3 +67,8 @@ class ExtractionAgentOutput(BaseModel):
             for k, v in self.model_dump().items()
             if v not in (None, "", [])
         }
+
+
+# Backwards-compat alias. New code should reference OutpatientExamExtraction
+# directly. Existing callers (form_extraction_worker.py today) keep working.
+ExtractionAgentOutput = OutpatientExamExtraction
