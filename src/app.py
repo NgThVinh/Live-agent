@@ -74,6 +74,8 @@ async def lifespan(app: FastAPI):
         api_secret=settings.livekit.API_SECRET,
         broker=broker,
         http_session=http_session,
+        form_extraction_worker=manager.form_extraction,
+        persistent_store=persistent,
     )
 
     app.state.worker_manager = manager
