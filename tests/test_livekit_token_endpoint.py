@@ -18,6 +18,13 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LIVEKIT_URL", "wss://example.livekit.cloud")
     monkeypatch.setenv("LIVEKIT_API_KEY", _API_KEY)
     monkeypatch.setenv("LIVEKIT_API_SECRET", _API_SECRET)
+    # `src.config.settings` is a module-level singleton that captured env
+    # at first import. `LiveKitSettings` is a pydantic-settings model, so
+    # constructing a fresh instance picks up the patched env.
+    from src.config import settings
+    from src.config.livekit import LiveKitSettings
+
+    settings.livekit = LiveKitSettings()
 
 
 def _build_client() -> TestClient:

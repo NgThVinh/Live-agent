@@ -1358,7 +1358,7 @@
           </button>
           <div class="divider-row"></div>
           <button data-mode="mic">
-            <span class="item-left"><div class="item-title">Live microphone</div><div class="item-sub">getUserMedia + AudioWorklet</div></span>
+            <span class="item-left"><div class="item-title">Live microphone</div><div class="item-sub">LiveKit client SDK</div></span>
             <span class="kbd">⌘M</span>
           </button>
           <button data-mode="file">
@@ -1633,7 +1633,18 @@
   <!-- Toast -->
   <div class="toast" id="toast"></div>
 
+  <!-- LiveKit JS client SDK. Provides Room, LocalAudioTrack, AudioSource,
+       AudioFrame. The UMD build exposes `LivekitClient` on `window`. -->
+  <script src="https://unpkg.com/livekit-client@2.5.7/dist/livekit-client.umd.js"></script>
+
   <script>
+    // Alias the UMD global to the names we use in the rest of the file.
+    // The library exports `Room` as the default LiveKitRoom class;
+    // `AudioSource`, `LocalAudioTrack`, and `AudioFrame` are siblings.
+    const LiveKitRoom = window.LivekitClient.Room;
+    const LiveKitAudioSource = window.LivekitClient.AudioSource;
+    const LiveKitLocalAudioTrack = window.LivekitClient.LocalAudioTrack;
+    const LiveKitAudioFrame = window.LivekitClient.AudioFrame;
     /* ──────────────────────────────────────────────────────────────
        State
        ────────────────────────────────────────────────────────────── */
@@ -3041,69 +3052,101 @@
     });
 
     /* ──────────────────────────────────────────────────────────────
-       Live mic — getUserMedia → AudioWorklet → WS
+       Live mic — LiveKit client SDK (replaces AudioWorklet + WS)
        ────────────────────────────────────────────────────────────── */
     async function startMic() {
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, sampleRate: 16000 } });
-        state.mediaStream = stream;
-        const ctx = new AudioContext({ sampleRate: 16000 });
-        state.audioCtx = ctx;
-        await ctx.audioWorklet.addModule('/ui/audio-worklet.js');
-        const node = new AudioWorkletNode(ctx, 'mic-capture');
-        state.audioNode = node;
-        const src = ctx.createMediaStreamSource(stream);
-        src.connect(node);
-        state.audioSource = src;
-
-        // Open WS to audio ingress
-        const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-        const ws = new WebSocket(proto + '://' + location.host + '/api/v1/sessions/' + encodeURIComponent(state.sessionId) + '/audio');
-        state.audioWs = ws;
-        ws.onopen = () => logEvent({ type: 'audio', stage: 'ai', msg: 'mic WS connected' });
-        ws.onclose = () => logEvent({ type: 'audio', stage: 'ai', msg: 'mic WS disconnected' });
-
-        let seq = 0;
-        node.port.onmessage = (ev) => {
-          const data = ev.data;
-          if (data.type === 'audio' && ws.readyState === 1) {
-            // VU meter
-            const pct = Math.min(100, Math.round((data.rms || 0) * 200));
-            $('#vuFill').style.width = pct + '%';
-
-            // RMS history for the audio-ingress inspector sparkline
-            const now = performance.now();
-            state.rmsHistory.push({ t: now, v: data.rms || 0 });
-            // Keep ~10s
-            while (state.rmsHistory.length && now - state.rmsHistory[0].t > 10000) state.rmsHistory.shift();
-
-            const bytes = new Uint8Array(data.pcm);
-            const b64 = bytesToB64(bytes);
-            const msg = {
-              session_id: state.sessionId,
-              speaker: 'SPEAKER_00',
-              seq: seq++,
-              audio_b64: b64,
-              sample_rate: 16000,
-              is_final: false,
-            };
-            ws.send(JSON.stringify(msg));
-            logEvent({ type: 'audio', stage: 'ai', msg: 'mic chunk #' + seq + ' · ' + (data.pcm.byteLength / 32).toFixed(0) + 'ms', payload: msg });
-            pushIngressLog({ source: 'mic', seq, bytes: data.pcm.byteLength });
+        // 1. Fetch a publisher JWT from the server.
+        const identity = 'browser-' + Math.random().toString(36).slice(2, 10);
+        const tokenResp = await fetch(
+          '/api/v1/sessions/' + encodeURIComponent(state.sessionId) + '/token',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ identity, ttl_seconds: 3600 }),
           }
-        };
+        );
+        if (!tokenResp.ok) throw new Error('token mint failed: HTTP ' + tokenResp.status);
+        const { token, url } = await tokenResp.json();
+
+        // 2. Connect to the LiveKit room.
+        const lkRoom = new LiveKitRoom({
+          adaptiveStream: true,
+          dynacast: true,
+          publishDefaults: { audioPreset: { maxBitrate: 32000 } },
+        });
+        await lkRoom.connect(url, token);
+        state.lkRoom = lkRoom;
+        logEvent({ type: 'audio', stage: 'ai', msg: 'LiveKit room connected · ' + identity });
+
+        // 3. Publish the microphone. The LiveKit client SDK handles
+        //    getUserMedia + encoding internally.
+        await lkRoom.localParticipant.setMicrophoneEnabled(true);
+        logEvent({ type: 'audio', stage: 'ai', msg: 'mic published to LiveKit' });
+
+        // 4. VU meter — LiveKit exposes per-track audio level via the
+        //    AudioTrack's `mediaStreamTrack` (Web Audio API).
+        state.micChunkSeq = 0;
+        if (state.lkMicMeter) clearInterval(state.lkMicMeter);
+        state.lkMicMeter = setInterval(() => {
+          try {
+            const pubs = lkRoom.localParticipant.trackPublications;
+            for (const pub of pubs.values()) {
+              if (pub.kind === 'audio' && pub.track && pub.track.mediaStreamTrack) {
+                const mst = pub.track.mediaStreamTrack;
+                // Use Web Audio analyser on the mic track for a stable level.
+                if (!state._lkMeterCtx) {
+                  state._lkMeterCtx = new AudioContext();
+                  state._lkMeterSrc = state._lkMeterCtx.createMediaStreamSource(
+                    new MediaStream([mst])
+                  );
+                  state._lkMeterAnalyser = state._lkMeterCtx.createAnalyser();
+                  state._lkMeterAnalyser.fftSize = 1024;
+                  state._lkMeterSrc.connect(state._lkMeterAnalyser);
+                  state._lkMeterBuf = new Float32Array(state._lkMeterAnalyser.fftSize);
+                }
+                state._lkMeterAnalyser.getFloatTimeDomainData(state._lkMeterBuf);
+                let sumSq = 0;
+                for (let k = 0; k < state._lkMeterBuf.length; k++) {
+                  const v = state._lkMeterBuf[k]; sumSq += v * v;
+                }
+                const rms = Math.sqrt(sumSq / state._lkMeterBuf.length);
+                const pct = Math.min(100, Math.round(rms * 200));
+                const vuEl = $('#vuFill'); if (vuEl) vuEl.style.width = pct + '%';
+                const nowPerf = performance.now();
+                state.rmsHistory.push({ t: nowPerf, v: rms });
+                while (state.rmsHistory.length && nowPerf - state.rmsHistory[0].t > 10000) state.rmsHistory.shift();
+                state.micChunkSeq += 1;
+                pushIngressLog({ source: 'mic', seq: state.micChunkSeq, bytes: 0 });
+                return;
+              }
+            }
+          } catch (_) { /* ignore transient metric errors */ }
+        }, 250);
       } catch (e) {
         toast('mic error: ' + e.message);
+        logEvent({ type: 'audio', stage: 'ai', msg: 'mic error · ' + e.message });
+        if (state.lkRoom) { try { await state.lkRoom.disconnect(); } catch (_) {} state.lkRoom = null; }
         setRecMode(null);
       }
     }
 
     function stopMic() {
-      if (state.audioWs) { try { state.audioWs.close(); } catch (e) {} state.audioWs = null; }
-      if (state.audioNode) { try { state.audioNode.disconnect(); } catch (e) {} state.audioNode = null; }
-      if (state.audioSource) { try { state.audioSource.disconnect(); } catch (e) {} state.audioSource = null; }
-      if (state.mediaStream) { state.mediaStream.getTracks().forEach(t => t.stop()); state.mediaStream = null; }
-      if (state.audioCtx) { try { state.audioCtx.close(); } catch (e) {} state.audioCtx = null; }
+      if (state.lkMicMeter) { clearInterval(state.lkMicMeter); state.lkMicMeter = null; }
+      if (state._lkMeterCtx) {
+        try { state._lkMeterCtx.close(); } catch (_) {}
+        state._lkMeterCtx = null;
+        state._lkMeterSrc = null;
+        state._lkMeterAnalyser = null;
+        state._lkMeterBuf = null;
+      }
+      if (state.lkRoom) {
+        try {
+          state.lkRoom.localParticipant.setMicrophoneEnabled(false).catch(() => {});
+        } catch (_) {}
+        state.lkRoom.disconnect().catch(() => {});
+        state.lkRoom = null;
+      }
       $('#vuFill').style.width = '0%';
     }
 
@@ -3128,8 +3171,12 @@
     function stopFilePlayback() {
       state.filePlayAbort = true;       // halt the streaming loop
       state.filePaused = false;
-      if (state.fileWs) { try { state.fileWs.close(); } catch (e) {} state.fileWs = null; }
-      if (state.fileSource) { try { state.fileSource.stop(); } catch (e) {} state.fileSource = null; }
+      if (state.fileLkTrack) { try { state.fileLkTrack.stop(); } catch (_) {} state.fileLkTrack = null; }
+      if (state.fileLkRoom) {
+        try { state.fileLkRoom.disconnect(); } catch (_) {}
+        state.fileLkRoom = null;
+      }
+      state.fileLkSource = null;
     }
 
     // ── File playback: a self-contained state machine ──
@@ -3258,93 +3305,96 @@
     async function playFileFromState() {
       const f = state.file;
       if (!f) return;
-      // Re-entrancy guard: refuse if a playback is already in flight
-      // (OPEN or CONNECTING). Allow restart from CLOSED.
-      if (state.fileWs && state.fileWs.readyState <= 1) {
-        logEvent({ type: 'audio', stage: 'ai', msg: 'playFileFromState refused · ws already ' + state.fileWs.readyState });
+      // Re-entrancy guard: refuse if a playback is already in flight.
+      if (state.fileLkRoom) {
+        logEvent({ type: 'audio', stage: 'ai', msg: 'playFileFromState refused · already connected' });
         return;
       }
 
-      // Open the audio-ingress WS. We don't wait for onopen — browsers
-      // buffer `ws.send` calls in CONNECTING state, so the loop can
-      // start immediately and chunks flow as soon as the socket opens.
-      // This matches the proven live-mic path.
-      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-      let ws;
+      // Fetch a publisher JWT and connect to the LiveKit room.
+      const identity = 'browser-file-' + Math.random().toString(36).slice(2, 10);
+      let tokenInfo;
       try {
-        ws = new WebSocket(proto + '://' + location.host + '/api/v1/sessions/' + encodeURIComponent(state.sessionId) + '/audio');
+        const tokenResp = await fetch(
+          '/api/v1/sessions/' + encodeURIComponent(state.sessionId) + '/token',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ identity, ttl_seconds: 3600 }),
+          }
+        );
+        if (!tokenResp.ok) throw new Error('token mint failed: HTTP ' + tokenResp.status);
+        tokenInfo = await tokenResp.json();
       } catch (e) {
-        toast('WS error: ' + e.message);
-        setFileStatus('ws failed', 'error');
+        toast('LiveKit token error: ' + e.message);
+        setFileStatus('token failed', 'error');
         return;
       }
-      state.fileWs = ws;
+
+      let lkRoom;
+      try {
+        lkRoom = new LiveKitRoom({
+          adaptiveStream: true,
+          dynacast: true,
+          publishDefaults: { audioPreset: { maxBitrate: 32000 } },
+        });
+        await lkRoom.connect(tokenInfo.url, tokenInfo.token);
+        state.fileLkRoom = lkRoom;
+        logEvent({ type: 'audio', stage: 'ai', msg: 'file LiveKit room connected · ' + identity });
+      } catch (e) {
+        toast('LiveKit connect error: ' + e.message);
+        setFileStatus('connect failed', 'error');
+        return;
+      }
+
+      // Create a custom AudioSource + LocalAudioTrack for the file.
+      const source = new LiveKitAudioSource(f.sample_rate, 1);
+      const track = new LiveKitLocalAudioTrack(source);
+      try {
+        await lkRoom.localParticipant.publishTrack(track);
+      } catch (e) {
+        toast('publish error: ' + e.message);
+        setFileStatus('publish failed', 'error');
+        try { await lkRoom.disconnect(); } catch (_) {}
+        state.fileLkRoom = null;
+        return;
+      }
+
       state.filePlayAbort = false;
       state.filePaused = false;
+      state.fileLkSource = source;
+      state.fileLkTrack = track;
       $('#fpPlay').disabled = true;
       $('#fpPause').disabled = false;
       setFileStatus('streaming', 'streaming');
+      logEvent({ type: 'audio', stage: 'ai', msg: 'file LiveKit track published · streaming ' + f.name });
 
-      ws.onopen  = () => { logEvent({ type: 'audio', stage: 'ai', msg: 'file WS connected · streaming ' + f.name }); };
-      ws.onerror = (e) => { logEvent({ type: 'audio', stage: 'ai', msg: 'file WS error · ' + (e && e.message || 'unknown') }); };
-      ws.onclose = (ev) => {
-        const code = ev && ev.code != null ? ev.code : '?';
-        const reason = ev && ev.reason ? ' · ' + ev.reason : '';
-        logEvent({ type: 'audio', stage: 'ai', msg: 'file WS closed · code=' + code + reason });
-        if (!state.filePlayAbort && state.filePlayAbort !== true) {
-          // Mid-stream close — surface it; loop will see readyState!=1.
-          if ($('#fpStatus') && !$('#fpStatus').classList.contains('done')) {
-            setFileStatus('disconnected', 'error');
-            $('#fpPlay').disabled = false;
-            $('#fpPause').disabled = true;
-          }
-        }
-      };
-
-      // Start the streaming loop immediately. The browser buffers sends
-      // while ws.readyState === CONNECTING (0), and rejects them when
-      // CLOSED (3) — we catch and abort.
-      streamFileChunks(ws, f.pcm, f.sample_rate).then(() => {
-        // Close the ingress WS so subsequent Play clicks open a fresh
-        // socket (and the re-entrancy guard at the top doesn't refuse).
-        // Keep the file preview visible so the user can replay.
-        try { ws.close(1000, 'playback finished'); } catch (e) {}
-        state.fileWs = null;
+      streamFileChunks(source, f.pcm, f.sample_rate).then(() => {
+        try { track.stop(); } catch (_) {}
+        try { lkRoom.disconnect(); } catch (_) {}
+        state.fileLkRoom = null;
+        state.fileLkSource = null;
+        state.fileLkTrack = null;
         $('#fpPlay').disabled = false;
         $('#fpPause').disabled = true;
         if ($('#fpStatus') && $('#fpStatus').classList.contains('done')) {
           $('#fpBarFill').classList.add('done');
         }
+      }).catch((e) => {
+        logEvent({ type: 'audio', stage: 'ai', msg: 'file playback failed · ' + e.message });
+        setFileStatus('error', 'error');
+        try { track.stop(); } catch (_) {}
+        try { lkRoom.disconnect(); } catch (_) {}
+        state.fileLkRoom = null;
+        state.fileLkSource = null;
+        state.fileLkTrack = null;
+        $('#fpPlay').disabled = false;
+        $('#fpPause').disabled = true;
       });
     }
 
-    async function streamFileChunks(ws, pcm, sampleRate) {
+    async function streamFileChunks(source, pcm, sampleRate) {
       const chunkSamples = 1600; // 100ms at 16kHz — pace regardless of source rate
-      const speaker = 'SPEAKER_00';
-
-      // Wait for the WS to reach OPEN. The browser throws InvalidStateError
-      // if you `send()` while CONNECTING (it does NOT buffer), so we must
-      // gate every send on readyState === 1 (OPEN). If the WS errors or
-      // closes before opening, bail.
-      if (ws.readyState === 0) {
-        await new Promise((resolve, reject) => {
-          const t = setTimeout(() => {
-            ws.removeEventListener('open', onOpen);
-            ws.removeEventListener('error', onErr);
-            ws.removeEventListener('close', onClose);
-            reject(new Error('WS open timed out after 5s'));
-          }, 5000);
-          function onOpen()  { clearTimeout(t); ws.removeEventListener('error', onErr);  ws.removeEventListener('close', onClose); resolve(); }
-          function onErr(e)  { clearTimeout(t); ws.removeEventListener('open', onOpen); ws.removeEventListener('close', onClose); reject(new Error('WS error before open: ' + (e && e.message || 'unknown'))); }
-          function onClose() { clearTimeout(t); ws.removeEventListener('open', onOpen); ws.removeEventListener('error', onErr);  reject(new Error('WS closed before open (code=' + ws.readyState + ')')); }
-          ws.addEventListener('open', onOpen,  { once: true });
-          ws.addEventListener('error', onErr,  { once: true });
-          ws.addEventListener('close', onClose, { once: true });
-        });
-      }
-      if (ws.readyState !== 1) {
-        throw new Error('WS not open after wait (readyState=' + ws.readyState + ')');
-      }
       const total = pcm.length;
       let seq = 0;
       const startWall = Date.now();
@@ -3357,32 +3407,23 @@
           await new Promise(r => setTimeout(r, 50));
         }
         const slice = pcm.subarray(i, Math.min(i + chunkSamples, total));
-        const bytes = new Uint8Array(slice.buffer, slice.byteOffset, slice.byteLength);
-        const b64 = bytesToB64(bytes);
         const isFinal = (i + chunkSamples) >= total;
-        const msg = {
-          session_id: state.sessionId,
-          speaker,
-          seq: seq,
-          audio_b64: b64,
-          sample_rate: sampleRate,
-          is_final: isFinal,
-        };
 
-        // Send — gate on OPEN. The browser throws InvalidStateError on
-        // send while CONNECTING (it does NOT buffer), and on CLOSING/
-        // CLOSED. The await above ensures we reach this point in OPEN;
-        // a mid-stream close flips readyState to 3 and the next loop
-        // iteration's check below catches that.
-        if (ws.readyState !== 1) {
-          logEvent({ type: 'audio', stage: 'ai', msg: 'file playback: WS not open before send #' + seq + ' (readyState=' + ws.readyState + ')' });
-          break;
-        }
+        // Build a LiveKit AudioFrame and push into the source.
+        // `slice` is Int16Array; AudioFrame expects bytes (Uint8Array
+        // view of the same buffer).
+        const bytes = new Uint8Array(slice.buffer, slice.byteOffset, slice.byteLength);
+        const frame = new LiveKitAudioFrame(
+          bytes,
+          sampleRate,
+          1,
+          slice.length,
+        );
         try {
-          ws.send(JSON.stringify(msg));
+          await source.captureFrame(frame);
           if (firstSendWall == null) firstSendWall = Date.now();
         } catch (e) {
-          logEvent({ type: 'audio', stage: 'ai', msg: 'send failed at #' + seq + ' · ' + e.message + ' · readyState=' + ws.readyState });
+          logEvent({ type: 'audio', stage: 'ai', msg: 'captureFrame failed at #' + seq + ' · ' + e.message });
           break;
         }
         seq++;
@@ -3399,7 +3440,7 @@
 
         pushIngressLog({ source: 'file', seq, bytes: slice.byteLength, final: isFinal });
         if (seq === 1 || seq % 10 === 0 || isFinal) {
-          logEvent({ type: 'audio', stage: 'ai', msg: 'file chunk #' + seq + ' · ' + (slice.length / (sampleRate / 1000)).toFixed(0) + 'ms' + (isFinal ? ' · FINAL' : ''), payload: msg });
+          logEvent({ type: 'audio', stage: 'ai', msg: 'file chunk #' + seq + ' · ' + (slice.length / (sampleRate / 1000)).toFixed(0) + 'ms' + (isFinal ? ' · FINAL' : '') });
         }
 
         // Progress UI
@@ -3425,9 +3466,6 @@
       } else if (isFinalReached(total, seq, chunkSamples)) {
         logEvent({ type: 'audio', stage: 'ai', msg: 'file playback complete · ' + seq + ' chunks · ' + fmtTime(total / sampleRate) });
         setFileStatus('done', 'done');
-      } else if (ws.readyState === 3) {
-        logEvent({ type: 'audio', stage: 'ai', msg: 'file playback stopped: WS closed at chunk #' + seq });
-        setFileStatus('disconnected', 'error');
       } else {
         logEvent({ type: 'audio', stage: 'ai', msg: 'file playback stopped at chunk #' + seq });
         setFileStatus('stopped', 'paused');
