@@ -24,7 +24,7 @@ from src.memory import MemoryStore
 from src.pubsub import build_broker
 from src.workers import WorkerManager
 
-_STATIC_DIR = Path(__file__).resolve().parent / "static"
+_STATIC_DIR = Path(__file__).resolve().parent / "ui" / "dist"
 _INDEX_HTML = _STATIC_DIR / "index.html"
 
 
