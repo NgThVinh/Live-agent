@@ -143,10 +143,14 @@ class JSONLStore(PersistentStore):
     ) -> AsyncIterator[tuple[str, PersistentEvent]]:
         """Same as `read_session`, but yields `(offset, event)` tuples.
 
-        The offset is `"<YYYY-MM-DD>/<line_no>"` (1-indexed line number
-        within that date's JSONL file). The SSE handler uses offsets as
-        resume tokens — clients send their last consumed offset, and
-        the server replays only events past it.
+        The offset is `"<YYYY-MM-DD>/<session_id>/<line_no>"` (1-indexed
+        line number within that date+session JSONL file). session_id is
+        included so that offsets are globally unique across sessions —
+        the SSE handler (Task 7) uses offsets as resume tokens, and
+        uniqueness is required so two sessions on the same date cannot
+        collide.
+        TODO: when the AGUI event bus lands in src/agents/agui_event_bus.py,
+        update its `_parse_offset` to split on the new 3-part format.
         """
         for date_dir in sorted(self._dir.iterdir(), reverse=True):
             if not date_dir.is_dir():
@@ -160,7 +164,7 @@ class JSONLStore(PersistentStore):
                 if not line.strip():
                     continue
                 rec = json.loads(line)
-                yield f"{date_str}/{line_no}", PersistentEvent.model_validate(rec)
+                yield f"{date_str}/{session_id}/{line_no}", PersistentEvent.model_validate(rec)
 
     # -------- drain --------
 
