@@ -1639,11 +1639,12 @@
 
   <script>
     // Alias the UMD global to the names we use in the rest of the file.
-    // The library exports `Room` as the default LiveKitRoom class and
-    // `createLocalAudioTrack(MediaStreamTrack)` for publishing tracks
-    // derived from a MediaStream (WebAudio destinations, file playback, etc).
+    // The library exports `Room` as the default LiveKitRoom class. We
+    // publish MediaStreamTrack objects directly via `publishTrack` —
+    // `createLocalAudioTrack(MediaStreamTrack)` exists in v2.5.x but
+    // taking the raw track path is more predictable across bundle
+    // variants and avoids a wrapper layer we don't need.
     const LiveKitRoom = window.LivekitClient.Room;
-    const LiveKitCreateLocalAudioTrack = window.LivekitClient.createLocalAudioTrack;
     /* ──────────────────────────────────────────────────────────────
        State
        ────────────────────────────────────────────────────────────── */
@@ -3360,7 +3361,7 @@
       // Build a MediaStream from WebAudio: the file's PCM (Int16) is
       // converted to Float32 and routed through an AudioBufferSourceNode
       // into a MediaStreamAudioDestinationNode. The destination's track
-      // is what we publish via `createLocalAudioTrack(MediaStreamTrack)`.
+      // is what we publish to LiveKit via `publishTrack(MediaStreamTrack)`.
       //
       // Why not `AudioSource`? The browser UMD build of livekit-client
       // (v2.5.7) does not export `AudioSource`/`AudioFrame` — those are
@@ -3370,7 +3371,7 @@
       let audioCtx;
       let destination;
       let bufSource;
-      let track;
+      let mediaTrack;
       try {
         audioCtx = new (window.AudioContext || window.webkitAudioContext)({
           sampleRate: f.sample_rate,
@@ -3387,19 +3388,29 @@
         bufSource = audioCtx.createBufferSource();
         bufSource.buffer = buffer;
         bufSource.connect(destination);
-        // Start suspended so we can resume on first audio gesture if
-        // the browser auto-suspended the context (Chrome's autoplay
-        // policy). We resume immediately on Play.
+
+        // Start the source FIRST — `MediaStreamAudioDestinationNode`
+        // only emits real `MediaStreamTrack`s once the graph is producing
+        // audio. Without this, `destination.stream.getAudioTracks()` is
+        // empty and `publishTrack(undefined)` either hangs or throws.
+        bufSource.start();
         await audioCtx.resume();
 
-        // Publish the destination's audio track. livekit-client's
-        // `createLocalAudioTrack(MediaStreamTrack)` is the supported
-        // entry point for non-microphone tracks in the browser build.
-        track = await LiveKitCreateLocalAudioTrack(destination.stream.getAudioTracks()[0]);
-        await lkRoom.localParticipant.publishTrack(track);
+        mediaTrack = destination.stream.getAudioTracks()[0];
+        if (!mediaTrack) {
+          throw new Error('MediaStreamAudioDestinationNode produced no audio track');
+        }
+        // `publishTrack(MediaStreamTrack)` is the supported browser entry
+        // point for non-microphone tracks. LiveKit wraps it internally;
+        // we get back a `LocalTrackPublication` we can later stop().
+        const pub = await lkRoom.localParticipant.publishTrack(mediaTrack, {
+          audioPreset: { maxBitrate: 32000 },
+        });
+        track = pub.track;
       } catch (e) {
         toast('publish error: ' + e.message);
         setFileStatus('publish failed', 'error');
+        try { if (bufSource) bufSource.stop(); } catch (_) {}
         try { if (audioCtx) await audioCtx.close(); } catch (_) {}
         try { await lkRoom.disconnect(); } catch (_) {}
         state.fileLkRoom = null;
@@ -3416,10 +3427,9 @@
       setFileStatus('streaming', 'streaming');
       logEvent({ type: 'audio', stage: 'ai', msg: 'file LiveKit track published · streaming ' + f.name });
 
-      // Start the buffer source. WebAudio schedules it in real time;
-      // pause/resume is just `audioCtx.suspend()/resume()`. When the
-      // buffer ends naturally we mark the run done.
-      bufSource.start();
+      // Buffer source was started above (before grabbing the MediaStream
+      // track). WebAudio schedules audio in real time; pause/resume is
+      // just `audioCtx.suspend()/resume()`.
       const durationSamples = f.pcm.length;
       const sampleRate = f.sample_rate;
 

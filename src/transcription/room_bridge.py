@@ -213,6 +213,23 @@ class SessionBridge:
         self._track_cb = self._on_track_subscribed
         self._room.on("track_subscribed", self._track_cb)
 
+        # Also log `track_published` so we can distinguish "browser never
+        # published" from "browser published but server didn't subscribe".
+        # This is purely diagnostic — no behavior depends on it.
+        def _on_published(publication: Any, participant: Any) -> None:
+            kind = getattr(publication, "kind", "?")
+            source = getattr(publication, "source", "?")
+            identity = getattr(participant, "identity", "?")
+            logger.info(
+                "Remote track published (session={} participant={} kind={} source={})",
+                self._session_id,
+                identity,
+                kind,
+                source,
+            )
+
+        self._room.on("track_published", _on_published)
+
         self._ready.set()
 
     async def aclose(self) -> None:
@@ -266,10 +283,20 @@ class SessionBridge:
     def _on_track_subscribed(
         self,
         track: Any,
-        _publication: Any,
-        _participant: Any,
+        publication: Any,
+        participant: Any,
     ) -> None:
         """Handle a `track_subscribed` event from the room."""
+        identity = getattr(participant, "identity", "?")
+        kind = getattr(publication, "kind", "?")
+        logger.info(
+            "Track subscribed (session={} participant={} kind={} sid={} class={})",
+            self._session_id,
+            identity,
+            kind,
+            getattr(track, "sid", "?"),
+            type(track).__name__,
+        )
         if not isinstance(track, RemoteAudioTrack):
             return
         task = asyncio.create_task(
