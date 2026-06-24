@@ -138,6 +138,30 @@ class JSONLStore(PersistentStore):
                 rec = json.loads(line)
                 yield PersistentEvent.model_validate(rec)
 
+    async def read_session_with_offsets(
+        self, session_id: str
+    ) -> AsyncIterator[tuple[str, PersistentEvent]]:
+        """Same as `read_session`, but yields `(offset, event)` tuples.
+
+        The offset is `"<YYYY-MM-DD>/<line_no>"` (1-indexed line number
+        within that date's JSONL file). The SSE handler uses offsets as
+        resume tokens — clients send their last consumed offset, and
+        the server replays only events past it.
+        """
+        for date_dir in sorted(self._dir.iterdir(), reverse=True):
+            if not date_dir.is_dir():
+                continue
+            f = date_dir / f"{session_id}.jsonl"
+            if not f.exists():
+                continue
+            content = await asyncio.get_running_loop().run_in_executor(None, f.read_text)
+            date_str = date_dir.name
+            for line_no, line in enumerate(content.splitlines(), start=1):
+                if not line.strip():
+                    continue
+                rec = json.loads(line)
+                yield f"{date_str}/{line_no}", PersistentEvent.model_validate(rec)
+
     # -------- drain --------
 
     async def _drain_loop(self) -> None:

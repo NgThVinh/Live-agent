@@ -76,3 +76,7 @@ class PersistentStore(Protocol):
     # Read-only history (used by the dashboard). Streams the events in
     # append order across all date buckets.
     def read_session(self, session_id: str) -> AsyncIterator[PersistentEvent]: ...
+
+    def read_session_with_offsets(
+        self, session_id: str
+    ) -> AsyncIterator[tuple[str, "PersistentEvent"]]: ...
