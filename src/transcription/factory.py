@@ -6,6 +6,11 @@ means downstream code (`SessionBridge`, `LiveKitRoomManager`) only ever
 sees a single `STT` instance — they don't need to know whether primary
 detection is on or off.
 
+When `DEEPGRAM_INTERIM_DIARIZATION` is true, the underlying Deepgram STT
+is swapped for `DeepgramInterimSTT`, which retains `speaker_id` on
+interim transcripts (the upstream plugin strips it). This lets the role
+resolver tag segments as PATIENT / PRACTITIONER mid-utterance.
+
 `use_vad` is not yet implemented (no Silero plugin added). When set, this
 factory will wrap with `StreamAdapter(STT, vad=SileroVAD())` to provide
 micro-segment control.
@@ -31,6 +36,7 @@ from livekit.agents.stt.multi_speaker_adapter import MultiSpeakerAdapter
 from livekit.plugins import deepgram
 
 from src.config import Settings
+from src.transcription.deepgram_interim import DeepgramInterimSTT
 
 if TYPE_CHECKING:
     import aiohttp
@@ -47,7 +53,8 @@ def build_stt(
     Optionally wraps with `MultiSpeakerAdapter` for primary-speaker
     detection (the dominant speaker = patient by default in our model).
     """
-    base = deepgram.STT(
+    base_cls = DeepgramInterimSTT if settings.deepgram.INTERIM_DIARIZATION else deepgram.STT
+    base = base_cls(
         model=settings.deepgram.MODEL,
         language=settings.deepgram.LANGUAGE,
         enable_diarization=True,

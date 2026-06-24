@@ -55,14 +55,19 @@ def test_deepgram_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
         "DEEPGRAM_LANGUAGE",
         "DEEPGRAM_PRIMARY_SPEAKER_DETECTION",
         "DEEPGRAM_USE_VAD",
+        "DEEPGRAM_INTERIM_DIARIZATION",
     ):
         monkeypatch.delenv(k, raising=False)
     from src.config import Settings
 
     s = Settings()
-    # Default model is the clinical-specialized variant
-    assert s.deepgram.MODEL == "nova-3-medical"
+    # Default model is nova-3 — better speaker diarization than `-medical`,
+    # which optimises for medical vocabulary (WER) over speaker separation.
+    assert s.deepgram.MODEL == "nova-3"
     assert s.deepgram.LANGUAGE == "en"
     assert s.deepgram.PRIMARY_SPEAKER_DETECTION is True
+    # Interim diarization is on by default — we want speaker_id on every
+    # transcript so the role resolver can tag mid-utterance.
+    assert s.deepgram.INTERIM_DIARIZATION is True
     # VAD is off by default — Deepgram's native END_OF_SPEECH is sufficient
     assert s.deepgram.USE_VAD is False
