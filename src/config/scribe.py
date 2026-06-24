@@ -11,26 +11,26 @@ class MemorySettings(BaseSettings):
 
 
 class GatekeeperSettings(BaseSettings):
-    """Semantic Gatekeeper tuning.
+    """Tuning for the form-extraction gatekeeper.
 
-    The Gatekeeper buffers transcript segments and only releases a
-    `trigger_llm_extraction.<session_id>` payload when the buffer
-    crosses `MIN_WORDS` words or contains one of `KEYWORDS`.
-    `MAX_BUFFER_MS` is a soft cap so a long uninterrupted utterance
-    still flushes eventually.
+    The gatekeeper is owned by `FormExtractionWorker`. It buffers
+    transcript segments and only calls the form-extractor LLM when
+    the buffer crosses a relevance threshold (one of the trigger
+    conditions in `FormBuffer`).
     """
 
     model_config = SettingsConfigDict(env_prefix="GATEKEEPER_")
 
-    MIN_WORDS: int = 4
     MAX_BUFFER_MS: int = 8000
     # Comma-separated, case-insensitive substring match.
-    # Default covers both English and common Vietnamese clinical terms.
     KEYWORDS: str = (
         "pain,ache,pill,history,allergic,pressure,surgery,days,months,years,"
         "fever,cough,breath,chest,headache,dizz,nausea,vomit,bleed,swelling,"
         "đau,sốt,ho,khó thở,chóng mặt,buồn nôn,tiêu chảy,dị ứng,thuốc"
     )
+    N_TURNS: int = 5
+    SPEAKER_CHANGE_TRIGGERS: bool = True
+    INCLUDE_MEMORY_IN_EXTRACTOR: bool = True
 
 
 class PersistentSettings(BaseSettings):
