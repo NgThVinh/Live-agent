@@ -21,6 +21,7 @@ from src.config import settings
 from src.livekit.room_manager import LiveKitRoomManager
 from src.logger import logger
 from src.memory import MemoryStore
+from src.persistence import JSONLStore
 from src.pubsub import build_broker
 from src.workers import WorkerManager
 
@@ -46,12 +47,20 @@ async def lifespan(app: FastAPI):
 
     broker = build_broker()
     memory = MemoryStore()
+    persistent = JSONLStore(
+        dir=Path(settings.persistent.DIR),
+        queue_capacity=settings.persistent.QUEUE_CAPACITY,
+        batch_size=settings.persistent.BATCH_SIZE,
+        batch_interval_ms=settings.persistent.BATCH_INTERVAL_MS,
+    )
     manager = WorkerManager(
         broker=broker,
         memory=memory,
         gatekeeper_settings=settings.gatekeeper,
+        persistent_store=persistent,
     )
 
+    await persistent.start()
     await manager.start()
 
     # LiveKit-side wiring. Each per-session bridge is created on
@@ -70,6 +79,8 @@ async def lifespan(app: FastAPI):
     app.state.worker_manager = manager
     app.state.broker = broker
     app.state.memory = memory
+    app.state.persistent_store = persistent
+    app.state.form_extraction = manager.form_extraction
     app.state.livekit_manager = livekit_manager
     app.state.http_session = http_session
 
@@ -84,6 +95,7 @@ async def lifespan(app: FastAPI):
         logger.info("Shutting down")
         await livekit_manager.aclose()
         await manager.stop()
+        await persistent.stop()
         await http_session.close()
 
 
