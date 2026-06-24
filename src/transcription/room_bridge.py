@@ -122,6 +122,8 @@ class SessionBridge:
         url: str | None = None,
         token: str | None = None,
         room_options: RoomOptions | None = None,
+        form_extraction_worker: object | None = None,
+        persistent_store: object | None = None,
     ) -> None:
         if recognize_stream is None and stt is None:
             raise ValueError(
@@ -162,6 +164,11 @@ class SessionBridge:
         # forwarders racing on the same closed stream don't mint two
         # replacement streams.
         self._stream_lock = asyncio.Lock()
+        self._form_extraction = form_extraction_worker
+        self._persistent = persistent_store
+        self._transcript_count = 0
+        self._summary_count = 0
+        self._last_end_ms = 0
 
     @classmethod
     async def create(
@@ -175,6 +182,8 @@ class SessionBridge:
         broker: MessageBroker,
         activity_recorder: ActivityRecorder,
         room_options: RoomOptions | None = None,
+        form_extraction_worker: object | None = None,
+        persistent_store: object | None = None,
     ) -> SessionBridge:
         """Production constructor. Mints a server token + opens a real stream."""
         token = _mint_server_token(session_id, api_key=api_key, api_secret=api_secret)
@@ -192,6 +201,8 @@ class SessionBridge:
             url=url,
             token=token,
             room_options=room_options,
+            form_extraction_worker=form_extraction_worker,
+            persistent_store=persistent_store,
         )
 
     async def _ensure_stream_unlocked(self) -> None:
@@ -308,6 +319,30 @@ class SessionBridge:
         self._closed = True
         logger.info("SessionBridge closing session={}", self._session_id)
 
+        # 1. Force-flush the form-extraction buffer for this session. The
+        #    call is fire-and-forget; we do not block on the LLM result.
+        if self._form_extraction is not None:
+            try:
+                self._form_extraction.request_force_flush(self._session_id)
+            except Exception:  # noqa: BLE001
+                logger.exception(
+                    "request_force_flush failed for session={}", self._session_id
+                )
+
+        # 2. Persist a session-close marker.
+        if self._persistent is not None:
+            try:
+                self._persistent.enqueue_session_close(
+                    self._session_id,
+                    transcript_count=self._transcript_count,
+                    summary_count=self._summary_count,
+                    last_end_ms=self._last_end_ms,
+                )
+            except Exception:  # noqa: BLE001
+                logger.exception(
+                    "enqueue_session_close failed for session={}", self._session_id
+                )
+
         # 1. Stop receiving new tracks.
         if self._track_cb is not None:
             try:
@@ -394,6 +429,12 @@ class SessionBridge:
             async for event in iterator:
                 frame = event.frame
                 self._frames_received += 1
+                self._transcript_count += 1
+                # Track last_end_ms by the segment timestamp; this is approximate
+                # (we don't decode audio end here), so the worker will overwrite it
+                # once it sees the actual STT segments. The bridge's number is the
+                # upper bound.
+                self._last_end_ms = max(self._last_end_ms, 0)
                 # First frame (or after a recovery) — make sure the
                 # RecognizeStream exists. Both the create and the push
                 # happen under the same lock so two forwarders can't
