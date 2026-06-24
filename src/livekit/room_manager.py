@@ -69,6 +69,8 @@ class LiveKitRoomManager:
         broker: MessageBroker,
         http_session: Any | None = None,
         bridge_factory: BridgeFactory | None = None,
+        form_extraction_worker: object | None = None,
+        persistent_store: object | None = None,
     ) -> None:
         self._url = url
         self._api_key = api_key
@@ -82,6 +84,12 @@ class LiveKitRoomManager:
         self._http_session = http_session
         # Default factory builds a real SessionBridge. Tests override.
         self._factory: BridgeFactory = bridge_factory or self._default_factory
+        # Optional workers/store forwarded to SessionBridge.create by
+        # `_default_factory`. Kept as opaque `object` types to avoid
+        # pulling their concrete modules into the manager's import
+        # graph. Tests that pass a custom `bridge_factory` ignore these.
+        self._form_extraction = form_extraction_worker
+        self._persistent = persistent_store
 
         # Per-session state. Plain dict — guarded by `_global_lock` for
         # membership operations, and by per-entry locks for refcount
@@ -108,6 +116,8 @@ class LiveKitRoomManager:
             stt=stt,
             broker=self._broker,
             activity_recorder=lambda *_args, **_kwargs: None,
+            form_extraction_worker=self._form_extraction,
+            persistent_store=self._persistent,
         )
 
     async def ensure_session(self, session_id: str) -> SessionBridge:
