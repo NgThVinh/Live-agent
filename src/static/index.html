@@ -1931,41 +1931,40 @@
       const global = {};
       (data.workers.global || []).forEach(w => { global[w.name] = w; });
 
-      // Audio ingress: aggregate stt_sessions ingress counters
-      let totalChunksReceived = 0;
-      let totalChunksInvalid = 0;
-      let totalIngestClients = 0;
+      // Audio ingress: aggregate frames received across every LiveKit
+      // bridge. Replaces the legacy `stt_sessions[].ingress.chunks_received`
+      // path which no longer exists.
+      const livekitSessions = (data.livekit && data.livekit.sessions) || [];
+      let totalFrames = 0;
+      let activeBridges = 0;
       let latestIngressActivity = null;
-      const sessionList = [];
-      (data.workers.stt_sessions || []).forEach(s => {
-        if (s.ingress) {
-          totalChunksReceived += s.ingress.chunks_received || 0;
-          totalChunksInvalid += s.ingress.chunks_invalid || 0;
-          totalIngestClients += s.ingress.ingest_clients || 0;
+      livekitSessions.forEach(s => {
+        const br = s.bridge || {};
+        totalFrames += br.audio_frames_received || 0;
+        if (br.room_connected) activeBridges += 1;
+        // We don't track per-frame timestamps server-side; treat any
+        // bridge with frames as "recently active". The 0s age keeps the
+        // stage from showing as stalled while audio is flowing.
+        if ((br.audio_frames_received || 0) > 0 && latestIngressActivity == null) {
+          latestIngressActivity = 0;
         }
-        if (s.snapshot && s.snapshot.last_activity_age_s != null) {
-          if (latestIngressActivity == null || s.snapshot.last_activity_age_s < latestIngressActivity) {
-            latestIngressActivity = s.snapshot.last_activity_age_s;
-          }
-        }
-        sessionList.push(s);
       });
 
-      // Build pseudo-snapshot for audio-ingress
       const aiSnapshot = {
         last_activity_age_s: latestIngressActivity,
         counters: {
-          audio_chunks_received: totalChunksReceived,
-          audio_chunks_invalid: totalChunksInvalid,
-          ingest_clients: totalIngestClients,
+          audio_chunks_received: totalFrames,
+          audio_chunks_invalid: 0,
+          ingest_clients: activeBridges,
         },
-        extras: { sessions: sessionList.length },
+        extras: { sessions: livekitSessions.length, livekit_url: (data.livekit && data.livekit.url) || '' },
         crash_count: 0,
-        running: totalIngestClients > 0,
+        running: activeBridges > 0,
       };
 
-      // STT: aggregate stt_sessions' snapshot counters
-      const stSnapshot = aggregateSttSnapshots(sessionList);
+      // STT now lives on the same LiveKit bridges — surface their frame
+      // counters directly so the rail reflects real activity.
+      const stSnapshot = aggregateLivekitSnapshots(livekitSessions);
 
       const stageMap = {
         'audio-ingress': aiSnapshot,
@@ -1982,8 +1981,34 @@
         if (!snap) return;
         const railEl = $('.rail[data-stage="' + stage + '"]');
         if (!railEl) return;
-        renderRail(railEl, stage, snap, sessionList);
+        renderRail(railEl, stage, snap, livekitSessions);
       });
+    }
+
+    function aggregateLivekitSnapshots(livekitSessions) {
+      const counters = {
+        finals_received: 0,
+        partials_received: 0,
+        turns_emitted: 0,
+        audio_frames_received: 0,
+        recognize_stream_alive: 0,
+      };
+      let running = false;
+      livekitSessions.forEach(s => {
+        const br = s.bridge || {};
+        counters.audio_frames_received += br.audio_frames_received || 0;
+        if (br.recognize_stream_alive) {
+          counters.recognize_stream_alive += 1;
+          running = true;
+        }
+      });
+      return {
+        last_activity_age_s: counters.audio_frames_received > 0 ? 0 : null,
+        counters,
+        extras: { sessions: livekitSessions.length },
+        crash_count: 0,
+        running,
+      };
     }
 
     function aggregateSttSnapshots(sttSessions) {
@@ -2238,15 +2263,16 @@
         html += '</div>';
       }
 
-      // STT sessions (kept — confirms per-session worker creation)
+      // STT sessions (replaced by LiveKit bridges — same per-session shape)
       if (stt.length > 0) {
         html += '<div class="divider"></div>';
-        html += '<div class="section-label">STT workers (' + stt.length + ')</div>';
+        html += '<div class="section-label">LiveKit bridges (' + stt.length + ')</div>';
         html += '<div class="probe-list">';
         stt.forEach(s => {
+          const br = s.bridge || {};
           html += '<div class="probe-list-item">';
-          html += '<div class="head"><span>' + esc(s.session_id) + '</span><span>' + (s.running ? 'running' : 'stopped') + '</span></div>';
-          html += '<div class="meta"><span>chunks ' + (s.ingress?.chunks_received || 0) + '</span><span>invalid ' + (s.ingress?.chunks_invalid || 0) + '</span><span>ws ' + (s.ingress?.ingest_clients || 0) + '</span></div>';
+          html += '<div class="head"><span>' + esc(s.session_id) + '</span><span>' + (br.room_connected ? 'connected' : 'idle') + '</span></div>';
+          html += '<div class="meta"><span>frames ' + (br.audio_frames_received || 0) + '</span><span>stream ' + (br.recognize_stream_alive ? 'alive' : 'idle') + '</span><span>closed ' + (br.closed ? 'yes' : 'no') + '</span></div>';
           html += '</div>';
         });
         html += '</div>';
