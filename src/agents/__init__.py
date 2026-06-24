@@ -10,10 +10,10 @@ from src.agents.schemas import (
 from src.agents.summarizer import build_summarizer_agent
 
 __all__ = [
-    "build_copilot_agent",
-    "build_summarizer_agent",
-    "build_extractor_agent",
     "CopilotAgentOutput",
     "ExtractionAgentOutput",
     "SummaryAgentOutput",
+    "build_copilot_agent",
+    "build_extractor_agent",
+    "build_summarizer_agent",
 ]

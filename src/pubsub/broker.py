@@ -16,7 +16,6 @@ Topic convention:
 from __future__ import annotations
 
 import asyncio
-from collections import defaultdict
 from collections.abc import AsyncIterator
 from typing import Protocol, runtime_checkable
 
@@ -51,7 +50,7 @@ class MessageBroker(Protocol):
     async def start(self) -> None: ...
     async def stop(self) -> None: ...
     async def publish(self, topic: str, message: BaseModel) -> None: ...
-    def subscribe(self, topic_pattern: str) -> "Subscription": ...
+    def subscribe(self, topic_pattern: str) -> Subscription: ...
 
 
 class Subscription:
@@ -75,7 +74,7 @@ class Subscription:
     def topic_pattern(self) -> str:
         return self._pattern
 
-    async def __aenter__(self) -> "Subscription":
+    async def __aenter__(self) -> Subscription:
         await self._broker._register(self)  # type: ignore[attr-defined]
         self.ready.set()
         return self

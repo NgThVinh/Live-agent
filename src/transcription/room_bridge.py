@@ -157,12 +157,12 @@ class SessionBridge:
         url: str,
         api_key: str,
         api_secret: str,
-        stt: "STT",
+        stt: STT,
         broker: MessageBroker,
         role_resolver: RoleResolver,
         activity_recorder: ActivityRecorder,
         room_options: RoomOptions | None = None,
-    ) -> "SessionBridge":
+    ) -> SessionBridge:
         """Production constructor. Mints a server token + opens a real stream."""
         token = _mint_server_token(session_id, api_key=api_key, api_secret=api_secret)
         room = Room()

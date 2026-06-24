@@ -23,16 +23,15 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from src.logger import logger
-from src.pubsub import MessageBroker
-from src.transcription.role_resolver import RoleResolver
-from src.transcription.room_bridge import SessionBridge
-
-
 # Avoid a hard import of RoomPublisher here to keep this module
 # import-time cheap (RoomPublisher pulls livekit.rtc + livekit.api).
 # The TYPE_CHECKING import below is documentation only.
 from typing import TYPE_CHECKING
+
+from src.logger import logger
+from src.pubsub import MessageBroker
+from src.transcription.role_resolver import RoleResolver
+from src.transcription.room_bridge import SessionBridge
 
 if TYPE_CHECKING:
     from src.livekit.publisher import RoomPublisher
@@ -55,7 +54,7 @@ class _Entry:
     bridge: SessionBridge
     refcount: int
     lock: asyncio.Lock
-    publisher: "RoomPublisher | None" = None
+    publisher: RoomPublisher | None = None
     publisher_refcount: int = 0
 
 
@@ -201,7 +200,7 @@ class LiveKitRoomManager:
 
     # ---- Publisher side -------------------------------------------------
 
-    async def ensure_publisher(self, session_id: str) -> "RoomPublisher":
+    async def ensure_publisher(self, session_id: str) -> RoomPublisher:
         """Return (or build + start) the `RoomPublisher` for this session.
 
         Like the bridge, the publisher is refcounted. Test endpoints

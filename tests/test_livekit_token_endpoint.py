@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-
 import jwt
 import pytest
 from fastapi.testclient import TestClient
-
 
 _API_KEY = "APIkey1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 _API_SECRET = "APIsecret4567890abcdefghijklmnopqrstuvwxyzABCDEFGHIJ"

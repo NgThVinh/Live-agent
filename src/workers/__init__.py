@@ -9,11 +9,11 @@ from src.workers.manager import WorkerManager
 from src.workers.summarization_worker import SummarizationWorker
 
 __all__ = [
-    "Worker",
     "ContextWorker",
     "CopilotWorker",
     "ExtractionWorker",
     "GatekeeperWorker",
     "SummarizationWorker",
+    "Worker",
     "WorkerManager",
 ]

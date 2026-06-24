@@ -16,12 +16,11 @@ bridge) releases, the publisher disconnects.
 
 from __future__ import annotations
 
-import asyncio
 from datetime import timedelta
 
-from livekit import rtc
 from livekit.api import AccessToken, VideoGrants
 
+from livekit import rtc
 from src.logger import logger
 
 

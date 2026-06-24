@@ -20,7 +20,6 @@ from datetime import timedelta
 
 from livekit.api import AccessToken, VideoGrants
 
-
 _SERVER_IDENTITY = "scribe"
 """Fixed identity for the clinical-scribe server. Lets the doctor / patient
 recognize the silent listener in the participant list."""

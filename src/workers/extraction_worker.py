@@ -21,16 +21,15 @@ from typing import cast
 
 from pydantic_ai import Agent
 
+# Import the module, not the symbol, so test code can monkey-patch
+# `src.agents.build_extractor_agent`.
+from src import agents as _agents_module
 from src.agents.schemas import ExtractionAgentOutput
 from src.logger import logger
 from src.pubsub import MessageBroker, topic_form_update, topic_wildcard
 from src.schemas.form_update import FormUpdate
 from src.schemas.gatekeeper import GatekeeperRelease
 from src.workers.base import Worker
-
-# Import the module, not the symbol, so test code can monkey-patch
-# `src.agents.build_extractor_agent`.
-from src import agents as _agents_module
 
 
 class ExtractionWorker(Worker):

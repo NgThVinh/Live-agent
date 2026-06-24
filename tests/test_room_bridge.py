@@ -26,10 +26,8 @@ from typing import Any
 
 from livekit.rtc import AudioFrame, RemoteAudioTrack
 
-from src.pubsub import MemoryBroker, topic_transcript
-from src.schemas.transcript import TranscriptSegment
+from src.pubsub import MemoryBroker
 from src.transcription.role_resolver import RoleResolver
-
 
 # ---------------------------------------------------------------------------
 # Fakes
@@ -243,7 +241,7 @@ class _AsyncBlockingStream:
     async def aclose(self) -> None:
         return None
 
-    def __aiter__(self) -> "_AsyncBlockingStream":
+    def __aiter__(self) -> _AsyncBlockingStream:
         return self
 
     async def __anext__(self):

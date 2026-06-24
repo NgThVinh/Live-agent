@@ -11,7 +11,7 @@ import asyncio
 
 from src.logger import logger
 from src.memory import MemoryStore
-from src.pubsub import MessageBroker, topic_transcript, topic_wildcard
+from src.pubsub import MessageBroker, topic_wildcard
 from src.schemas.transcript import TranscriptSegment
 from src.workers.base import Worker
 

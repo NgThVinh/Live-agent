@@ -26,7 +26,7 @@ from livekit.agents.stt import (
 )
 
 from src.pubsub import MemoryBroker, topic_transcript
-from src.schemas.transcript import SpeakerRole, TranscriptSegment
+from src.schemas.transcript import SpeakerRole
 from src.transcription.role_resolver import RoleResolver
 
 
@@ -314,4 +314,5 @@ async def test_recognize_stream_eof_exits_cleanly() -> None:
 # Late imports so the tests file can be parsed even if a dependency
 # wasn't yet installed at collection time.
 import asyncio  # noqa: E402
+
 import pytest  # noqa: E402

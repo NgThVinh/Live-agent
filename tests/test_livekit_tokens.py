@@ -12,7 +12,6 @@ import jwt
 
 from src.livekit.tokens import make_browser_token, make_server_token
 
-
 _API_KEY = "APIkey1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 _API_SECRET = "APIsecret4567890abcdefghijklmnopqrstuvwxyzABCDEFGHIJ"
 

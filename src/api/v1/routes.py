@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Request
 
-from src.logger import logger
 from src.memory import MemoryStore
 
 router = APIRouter(tags=["v1"])

@@ -27,7 +27,6 @@ from src.schemas.transcript import TranscriptSegment
 from src.transcription.event_adapter import STTEventAdapter
 from src.transcription.role_resolver import RoleResolver
 
-
 _REQUIRED_ENV_FOR_SKIP = (
     "LIVEKIT_E2E_URL",
     "LIVEKIT_E2E_API_KEY",
@@ -70,12 +69,12 @@ class _StubRecognizeStream:
     """Stand-in for a LiveKit `RecognizeStream` that emits one final transcript."""
 
     def __init__(self) -> None:
+        from livekit.agents.language import LanguageCode
         from livekit.agents.stt import (
             SpeechData,
             SpeechEvent,
             SpeechEventType,
         )
-        from livekit.agents.language import LanguageCode
 
         self._final_emitted = False
         self._final = SpeechEvent(
@@ -99,7 +98,7 @@ class _StubRecognizeStream:
     async def end_input(self) -> None:
         return None
 
-    def __aiter__(self) -> "_StubRecognizeStream":
+    def __aiter__(self) -> _StubRecognizeStream:
         return self
 
     async def __anext__(self):

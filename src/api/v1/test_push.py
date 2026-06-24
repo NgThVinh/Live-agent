@@ -13,7 +13,6 @@ goes through the same LiveKit round-trip as production audio.
 from __future__ import annotations
 
 import asyncio
-import random
 
 from fastapi import APIRouter, HTTPException, Request
 from livekit.rtc import AudioFrame

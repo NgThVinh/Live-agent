@@ -15,17 +15,16 @@ from typing import cast
 
 from pydantic_ai import Agent
 
-from src.agents.schemas import CopilotAgentOutput
-from src.logger import logger
-from src.memory import MemoryStore
-from src.pubsub import MessageBroker, topic_insight, topic_transcript, topic_wildcard
-from src.schemas.insights import CopilotInsight, InsightSource
-from src.schemas.transcript import TranscriptSegment
-from src.workers.base import Worker
-
 # We import the module (not the symbol) so test code can monkey-patch
 # `src.agents.build_copilot_agent` at runtime.
 from src import agents as _agents_module
+from src.agents.schemas import CopilotAgentOutput
+from src.logger import logger
+from src.memory import MemoryStore
+from src.pubsub import MessageBroker, topic_insight, topic_wildcard
+from src.schemas.insights import CopilotInsight, InsightSource
+from src.schemas.transcript import TranscriptSegment
+from src.workers.base import Worker
 
 
 def _build_prompt(snapshot, seg: TranscriptSegment) -> str:

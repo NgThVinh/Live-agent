@@ -9,6 +9,7 @@ a clinical-relevance threshold. The release is a single
 from __future__ import annotations
 
 from datetime import UTC, datetime
+
 from pydantic import BaseModel, Field
 
 from src.schemas.transcript import TranscriptSegment

@@ -53,7 +53,7 @@ class _FakeFactory:
 
 async def _make_manager(
     factory: _FakeFactory, broker: MemoryBroker
-) -> "object":  # type: ignore[name-defined]
+) -> object:  # type: ignore[name-defined]
     from src.livekit.room_manager import LiveKitRoomManager
 
     return LiveKitRoomManager(

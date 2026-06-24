@@ -12,7 +12,6 @@ import json
 import typer
 import websockets
 from rich.console import Console
-from rich.live import Live
 from rich.panel import Panel
 from rich.text import Text
 

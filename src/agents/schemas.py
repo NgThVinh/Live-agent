@@ -8,6 +8,7 @@ fill in `produced_at`, etc). We adapt one to the other in `copilot.py`.
 from __future__ import annotations
 
 from typing import Any
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.schemas.insights import InsightType, InsightUrgency

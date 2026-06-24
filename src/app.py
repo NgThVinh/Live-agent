@@ -25,7 +25,6 @@ from src.pubsub import build_broker
 from src.transcription import RoleResolver
 from src.workers import WorkerManager
 
-
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _INDEX_HTML = _STATIC_DIR / "index.html"
 

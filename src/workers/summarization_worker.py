@@ -9,14 +9,13 @@ from __future__ import annotations
 
 import asyncio
 
+# Import the module (not the symbol) so tests can patch the builder.
+from src import agents as _agents_module
 from src.logger import logger
 from src.memory import MemoryStore
 from src.memory.models import MidTermSummary
 from src.pubsub import MessageBroker
 from src.workers.base import Worker
-
-# Import the module (not the symbol) so tests can patch the builder.
-from src import agents as _agents_module
 
 
 class SummarizationWorker(Worker):
