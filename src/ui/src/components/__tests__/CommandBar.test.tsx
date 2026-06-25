@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 
 // The store is module-scoped; reset its sessionId between tests so we
 // always start from a known baseline.
@@ -23,6 +23,8 @@ describe('CommandBar · sessions dropdown', () => {
     setSessionId('s-current');
     setSessions([]);
     vi.clearAllMocks();
+    // Reset fetch stub — picker tests override it.
+    global.fetch = vi.fn(async () => new Response('{}', { status: 200 })) as any;
   });
 
   afterEach(() => {
@@ -75,16 +77,101 @@ describe('CommandBar · sessions dropdown', () => {
     expect(loadSession).toHaveBeenCalledWith('s-aaa');
   });
 
-  it('"+ New session" mints and loads the new id', async () => {
+  it('"+ New session" opens the form picker (does not mint yet)', async () => {
+    global.fetch = vi.fn(async (url: string) => {
+      if (url === '/api/v1/forms') {
+        return new Response(
+          JSON.stringify({
+            forms: [
+              {
+                type: 'form.outpatient_exam',
+                title: 'Outpatient',
+                description: '',
+                field_count: 7,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    }) as any;
+
     render(<CommandBar />);
     fireEvent.click(screen.getByText(/Sessions · 0/));
     fireEvent.click(screen.getByTestId('mint-session'));
-    // mintSession → loadSession(s-minted) → setSessionId('s-minted')
-    expect(mintSession).toHaveBeenCalled();
-    // Allow the awaited promise to flush.
-    await new Promise((r) => setTimeout(r, 0));
-    expect(loadSession).toHaveBeenCalledWith('s-minted');
-    expect(getState().sessionId).toBe('s-minted');
+    // Picker opens; mintSession NOT called yet.
+    expect(mintSession).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(screen.getByTestId('picker-form.outpatient_exam')).toBeTruthy(),
+    );
+  });
+
+  it('picking a form calls mintSession with form_type + form_sha, then loadSession', async () => {
+    global.fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/v1/forms') {
+        return new Response(
+          JSON.stringify({
+            forms: [
+              {
+                type: 'form.outpatient_exam',
+                title: 'Outpatient',
+                description: '',
+                field_count: 7,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === '/api/v1/sessions' && init?.method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            session_id: 's-picked',
+            form_type: 'form.outpatient_exam',
+            form_sha: '',
+            created_at: '2026-06-25T10:00:00Z',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    }) as any;
+    // The default mock returns 's-minted' regardless of input — override
+    // so we can prove loadSession is called with the picked session id.
+    vi.mocked(mintSession).mockResolvedValueOnce('s-picked' as any);
+
+    render(<CommandBar />);
+    fireEvent.click(screen.getByText(/Sessions · 0/));
+    fireEvent.click(screen.getByTestId('mint-session'));
+    const row = await waitFor(() =>
+      screen.getByTestId('picker-form.outpatient_exam'),
+    );
+    fireEvent.click(row);
+    await waitFor(() =>
+      expect(mintSession).toHaveBeenCalledWith({
+        form_type: 'form.outpatient_exam',
+        form_sha: '',
+      }),
+    );
+    expect(loadSession).toHaveBeenCalledWith('s-picked');
+  });
+
+  it('renders form_sha badge on session row when present', () => {
+    setSessions([
+      {
+        session_id: 's-sha',
+        form_type: 'form.outpatient_exam',
+        status: 'live',
+        created_at: '2026-06-25T09:00:00Z',
+        last_event_at: '2026-06-25T10:00:00Z',
+        event_count: 12,
+        form_sha: 'deadbeef1234567',
+      },
+    ]);
+    render(<CommandBar />);
+    fireEvent.click(screen.getByText(/Sessions · 1/));
+    expect(screen.getByText('sha:deadbee')).toBeTruthy();
   });
 
   it('committing the input with a new value calls loadSession', () => {

@@ -6,6 +6,7 @@ import { useStore, setSessionId, setRecMode, showToast } from '../hooks/useTelem
 import { loadSession, mintSession, refreshSessionsList } from '../hooks/useTelemetry';
 import { fmtClock } from '../utils/format';
 import type { RecMode } from '../types';
+import type { FormSummary } from '../types/forms';
 
 function shortDate(iso?: string | null): string {
   if (!iso) return '—';
@@ -31,6 +32,9 @@ export function CommandBar() {
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [sessionsOpen, setSessionsOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerCatalog, setPickerCatalog] = useState<FormSummary[]>([]);
+  const [pickerLoading, setPickerLoading] = useState(false);
   const [clock, setClock] = useState(fmtClock(Date.now() - startTime));
   const [draftSession, setDraftSession] = useState(sessionId);
   const recRef = useRef<HTMLDivElement | null>(null);
@@ -107,12 +111,33 @@ export function CommandBar() {
   };
 
   const handleMintNew = async () => {
-    const sid = await mintSession();
+    setSessionsOpen(false);
+    setPickerOpen(true);
+    setPickerLoading(true);
+    try {
+      const r = await fetch('/api/v1/forms');
+      if (r.ok) {
+        const data = await r.json();
+        setPickerCatalog(data.forms ?? []);
+      }
+    } catch {
+      /* keep empty */
+    } finally {
+      setPickerLoading(false);
+    }
+  };
+
+  const handlePickForm = async (formType: string) => {
+    setPickerOpen(false);
+    // For now the form_sha is empty — the backend doesn't return it on
+    // the catalog summary; the detail endpoint also doesn't include it
+    // today. Future: surface a /forms/{type}/sha endpoint or include it
+    // on FormSummary.
+    const sid = await mintSession({ form_type: formType, form_sha: '' });
     if (!sid) {
       showToast('failed to mint session');
       return;
     }
-    setSessionsOpen(false);
     await loadSession(sid);
   };
 
@@ -212,6 +237,12 @@ export function CommandBar() {
                     <span>{s.form_type.replace(/^form\./, '').replace(/_/g, ' ')}</span>
                     <span className="dot-sep">·</span>
                     <span>{s.event_count ?? 0} events</span>
+                    {s.form_sha && (
+                      <>
+                        <span className="dot-sep">·</span>
+                        <span className="form-sha" title={s.form_sha}>sha:{s.form_sha.slice(0, 7)}</span>
+                      </>
+                    )}
                   </div>
                 </span>
                 <span className="ts">{shortDate(s.last_event_at ?? s.created_at)}</span>
@@ -219,6 +250,40 @@ export function CommandBar() {
             ))
           )}
         </div>
+        {pickerOpen && (
+          <div className="form-picker" id="formPicker">
+            <div className="form-picker-head">
+              <span>Pick a form type</span>
+              <button
+                type="button"
+                aria-label="Close form picker"
+                onClick={() => setPickerOpen(false)}
+              >
+                ✕
+              </button>
+            </div>
+            <div className="form-picker-body">
+              {pickerLoading ? (
+                <div>loading…</div>
+              ) : pickerCatalog.length === 0 ? (
+                <div>no forms in catalog</div>
+              ) : (
+                pickerCatalog.map((f) => (
+                  <button
+                    key={f.type}
+                    type="button"
+                    className="form-picker-row"
+                    data-testid={`picker-${f.type}`}
+                    onClick={() => handlePickForm(f.type)}
+                  >
+                    <div className="picker-title">{f.title}</div>
+                    <div className="picker-sub">{f.type} · {f.field_count} fields</div>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="cb-throughput">
