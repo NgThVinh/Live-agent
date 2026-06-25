@@ -13,6 +13,18 @@ export interface SessionSummary {
 
 export type Phase = 'idle' | 'listening' | 'stopped' | 'complete';
 
+/** localStorage key for the runtime backend URL override. */
+export const BASE_URL_STORAGE_KEY = 'clinical_scribe_base_url';
+
+/** Resolve the active backend URL: localStorage override > prop > empty (same-origin). */
+export function resolveBaseUrl(propBaseUrl: string): string {
+  if (typeof window !== 'undefined') {
+    const stored = window.localStorage.getItem(BASE_URL_STORAGE_KEY);
+    if (stored != null && stored !== '') return stored;
+  }
+  return propBaseUrl ?? '';
+}
+
 export function useAgentSession(baseUrl: string) {
   const [phase, setPhase] = useState<Phase>('idle');
   const [sessionId, setSessionId] = useState<string | null>(null);
