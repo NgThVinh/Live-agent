@@ -517,3 +517,87 @@ async def test_final_transcript_reaches_broker_via_adapter() -> None:
     await asyncio.sleep(0.05)
     await bridge.aclose()
     await broker.stop()
+
+
+# ---------------------------------------------------------------------------
+# aclose() must request_force_flush + enqueue_session_close on injected deps
+# ---------------------------------------------------------------------------
+
+
+class _StubFormExtraction:
+    """Records `request_force_flush` calls; the bridge does NOT
+    await any LLM result, so this is the full contract."""
+
+    def __init__(self) -> None:
+        self.flushes: list[str] = []
+
+    def request_force_flush(self, session_id: str) -> None:
+        self.flushes.append(session_id)
+
+
+class _StubPersistent:
+    def __init__(self) -> None:
+        self.closes: list[tuple[str, int, int, int]] = []
+
+    def enqueue_session_close(
+        self,
+        session_id: str,
+        *,
+        transcript_count: int,
+        summary_count: int,
+        last_end_ms: int,
+    ) -> None:
+        self.closes.append(
+            (session_id, transcript_count, summary_count, last_end_ms)
+        )
+
+
+async def _make_bridge_with_deps(
+    room,
+    stream,
+    factory,
+    broker,
+    activity,
+    form_extraction,
+    persistent,
+) -> object:
+    from src.transcription.room_bridge import SessionBridge
+
+    return SessionBridge(
+        session_id="s1",
+        room=room,
+        recognize_stream=stream,
+        broker=broker,
+        activity_recorder=activity,
+        audio_stream_factory=factory,
+        form_extraction_worker=form_extraction,
+        persistent_store=persistent,
+    )
+
+
+async def test_aclose_calls_request_force_flush_and_enqueues_session_close() -> None:
+    room = _FakeRoom()
+    stream = _FakeRecognizeStream()
+    factory = _FakeAudioStreamFactory()
+    broker = MemoryBroker()
+    await broker.start()
+    activity_calls: list[tuple[str, dict]] = []
+    form = _StubFormExtraction()
+    persistent = _StubPersistent()
+    bridge = await _make_bridge_with_deps(
+        room, stream, factory, broker,
+        lambda c, **k: activity_calls.append((c, k)),
+        form, persistent,
+    )
+    await bridge.start()
+    await bridge.aclose()
+
+    assert form.flushes == ["s1"]
+    # The session-close enqueue carries the counters we know about.
+    assert len(persistent.closes) == 1
+    sid, t_count, s_count, last_ms = persistent.closes[0]
+    assert sid == "s1"
+    assert t_count == 0
+    assert s_count == 0
+    assert last_ms == 0
+    await broker.stop()

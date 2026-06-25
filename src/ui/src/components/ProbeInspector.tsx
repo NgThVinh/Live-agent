@@ -281,33 +281,6 @@ export function ProbeInspector() {
 
             {(() => {
               const extras = snap.extras || {};
-              if (selectedStage === 'gatekeeper' && extras.pending_sessions) {
-                return (
-                  <>
-                    <div className="divider" />
-                    <div className="section-label">Pending sessions ({extras.pending_sessions.length})</div>
-                    {extras.pending_sessions.length === 0 ? (
-                      <div className="probe-empty">none</div>
-                    ) : (
-                      <div className="probe-list">
-                        {extras.pending_sessions.map((p: any, i: number) => (
-                          <div key={i} className="probe-list-item buffer">
-                            <div className="head">
-                              <span>{p.session_id}</span>
-                              <span>{(p.age_ms || 0)}ms</span>
-                            </div>
-                            <div className="preview">{p.preview || ''}</div>
-                            <div className="meta">
-                              <span>{(p.segment_count || 0)} segs</span>
-                              <span>{(p.chars || 0)} chars</span>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </>
-                );
-              }
               if (selectedStage === 'copilot' && extras.last_urgency) {
                 return (
                   <>

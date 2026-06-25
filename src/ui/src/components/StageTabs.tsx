@@ -6,6 +6,7 @@ export function StageTabs() {
   const activeTab = useStore((s) => s.activeTab);
   const liveCount = useStore((s) => s.transcript.length);
   const memoryCount = useStore((s) => s.memory.short_term.length);
+  const conflictCount = useStore((s) => s.formConflicts.length);
 
   return (
     <div className="stage-tabs" role="tablist">
@@ -39,6 +40,13 @@ export function StageTabs() {
         onClick={() => setActiveTab('form')}
       >
         form
+      </div>
+      <div
+        className={`stage-tab ${activeTab === 'conflicts' ? 'active' : ''}`}
+        data-tab="conflicts"
+        onClick={() => setActiveTab('conflicts')}
+      >
+        conflicts <span className="count">({conflictCount})</span>
       </div>
     </div>
   );

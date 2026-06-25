@@ -9,7 +9,6 @@ from src.pubsub.broker import (
     topic_form_update,
     topic_insight,
     topic_transcript,
-    topic_trigger_llm,
     topic_wildcard,
 )
 from src.pubsub.memory_broker import MemoryBroker
@@ -38,6 +37,5 @@ __all__ = [
     "topic_form_update",
     "topic_insight",
     "topic_transcript",
-    "topic_trigger_llm",
     "topic_wildcard",
 ]

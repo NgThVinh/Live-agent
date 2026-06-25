@@ -13,6 +13,7 @@ import type {
   EventType,
   MemorySnapshot,
 } from '../types';
+import type { FormSummary, FormDetail, SessionSummary, FormConflictEvent } from '../types/forms';
 import { shortId } from '../utils/format';
 
 export interface IngressLogEntry {
@@ -56,13 +57,23 @@ export interface TelemetryState {
   // UI
   traceCollapsed: boolean;
   selectedStage: string;
-  activeTab: 'live' | 'timeline' | 'memory' | 'form';
+  activeTab: 'live' | 'timeline' | 'memory' | 'form' | 'conflicts';
   filter: string;
   modal: { event: TraceEvent } | null;
 
   // Recording
   recMode: RecMode;
   recActive: boolean;
+
+  // Sessions list (for the CommandBar dropdown + auto-populated on mount).
+  sessions: SessionSummary[];
+  sessionsLoading: boolean;
+
+  // Form catalog (server-side list of available forms).
+  formCatalog: FormSummary[];
+  formCatalogLoading: boolean;
+  // Currently selected form detail (per session).
+  formDetail: FormDetail | null;
 
   // Live data
   status: ServiceStatus | null;
@@ -97,6 +108,9 @@ export interface TelemetryState {
   // WebSocket
   wsOpen: boolean;
 
+  // Form conflicts surfaced by the AG-UI SSE stream.
+  formConflicts: FormConflictEvent[];
+
   // Inspector auto-refresh
   inspectorTick: number;
 
@@ -121,6 +135,11 @@ let _state: TelemetryState = {
   modal: null,
   recMode: null,
   recActive: false,
+  sessions: [],
+  sessionsLoading: false,
+  formCatalog: [],
+  formCatalogLoading: false,
+  formDetail: null,
   status: null,
   transcript: [],
   insights: [],
@@ -137,6 +156,7 @@ let _state: TelemetryState = {
   timelineEvents: [],
   timelineZoom: 300,
   wsOpen: false,
+  formConflicts: [],
   inspectorTick: 0,
   toast: null,
 };
@@ -196,6 +216,46 @@ export function setTraceCollapsed(v: boolean) {
 
 export function setRecMode(mode: RecMode) {
   setState({ recMode: mode, recActive: mode != null });
+}
+
+export function setSessions(list: SessionSummary[]) {
+  setState({ sessions: list });
+}
+
+export function setSessionsLoading(loading: boolean) {
+  setState({ sessionsLoading: loading });
+}
+
+export function setFormCatalog(forms: FormSummary[]) {
+  setState({ formCatalog: forms, formCatalogLoading: false });
+}
+
+export function setFormCatalogLoading(loading: boolean) {
+  setState({ formCatalogLoading: loading });
+}
+
+export function setFormDetail(detail: FormDetail | null) {
+  setState({ formDetail: detail });
+}
+
+/**
+ * Clear the per-session live data (transcript, insights, form, memory,
+ * trace events, STT buffer). Called when switching sessions so the old
+ * session's data doesn't bleed into the new one before the history
+ * replay lands.
+ */
+export function clearSessionData() {
+  setState({
+    transcript: [],
+    insights: [],
+    form: {},
+    memory: { short_term: [], mid_term: [], long_term: [] },
+    events: [],
+    timelineEvents: [],
+    sttBuffer: null,
+    formDetail: null,
+    formConflicts: [],
+  });
 }
 
 export function setStatus(status: ServiceStatus) {
@@ -283,6 +343,26 @@ export function pushIngressLog(entry: Omit<IngressLogEntry, 't'>) {
     if (next.length > MAX_INGRESS) next.shift();
     return { ingressLog: next };
   });
+}
+
+export function pushFormConflict(ev: FormConflictEvent) {
+  setState((s) => {
+    const next = [ev, ...s.formConflicts].slice(0, 50);
+    return { formConflicts: next };
+  });
+  // Also surface in the trace log.
+  logEvent({
+    type: 'conflict',
+    stage: 'ex',
+    msg: `${ev.field} · user=${shortVal(ev.value_user)} vs agent=${shortVal(ev.value_agent)}`,
+    payload: ev,
+  });
+}
+
+function shortVal(v: unknown): string {
+  if (v == null) return '—';
+  if (typeof v === 'string') return v.length > 40 ? v.slice(0, 40) + '…' : v;
+  return JSON.stringify(v).slice(0, 40);
 }
 
 export function pushThroughput(key: keyof TelemetryState['throughput'], value: number) {

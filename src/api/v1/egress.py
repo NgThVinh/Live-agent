@@ -5,7 +5,7 @@ receives:
   * `TranscriptSegment` messages (live captions — both partial and final)
   * `CopilotInsight` messages (UI cards to render)
   * `FormUpdate` messages (incremental Outpatient Examination Form patches
-    emitted by the ExtractionWorker)
+    emitted by the FormExtractionWorker)
 
 We fan-in by subscribing to `transcript.*`, `insight.*` and
 `form_update.*` on the same socket. The streams are merged by the

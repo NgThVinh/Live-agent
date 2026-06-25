@@ -5,6 +5,10 @@ description = "Event-driven AI clinical scribe copilot: listens to doctor-patien
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115.0",
+    "jsonschema>=4.0",
+    "pycrdt>=0.14",
+    "pycrdt-websocket>=0.16",
+    "pyyaml>=6.0",
     "uvicorn[standard]>=0.32.0",
     "pydantic>=2.9.0",
     "pydantic-settings>=2.6.0",
