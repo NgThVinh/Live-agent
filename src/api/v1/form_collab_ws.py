@@ -48,23 +48,26 @@ router = APIRouter(tags=["form-collab"])
 @router.websocket("/sessions/{session_id}/form-collab")
 async def form_collab_ws(websocket: WebSocket, session_id: str) -> None:
     await websocket.accept()
-    # The bridge speaks a kwargs-style store protocol. The lifespan
-    # installs the adapter as `app.state.y_bridge_store`; if it's not
-    # present (e.g. a test that didn't run the lifespan), wrap the raw
-    # store on demand so the endpoint still works.
-    store = getattr(websocket.app.state, "y_bridge_store", None)
-    if store is None:
-        raw = websocket.app.state.persistent_store
-        store = PersistentStoreAdapter(raw)
-    # CRITICAL: use the per-app registry on `app.state.y_bridges` so
-    # we land on the SAME bridge instance the extraction worker
-    # writes to. Without this, `get_or_create_bridge` falls back
-    # to the module-level `_bridges` dict, which is a SEPARATE
-    # bridge for the same session_id — the worker's `agent_update`
-    # goes to a different Y.Doc than the one this endpoint observes,
-    # and the live form pane never updates.
-    bridges = getattr(websocket.app.state, "y_bridges", None)
-    bridge = get_or_create_bridge(session_id, store=store, bridges=bridges)
+    # Use the lifespan-installed factory if present. The factory
+    # cold-starts the bridge from the JSONL audit log when the
+    # session has never been seen in this process (typical: the
+    # backend was restarted since the session last wrote). Without
+    # this, the FORM tab would render empty fields after a backend
+    # restart even though the data IS on disk.
+    factory = getattr(websocket.app.state, "get_y_bridge", None)
+    if factory is not None:
+        bridge = factory(session_id)
+    else:
+        # No lifespan-installed factory (e.g. a test that wired
+        # the registry directly). Fall back to the simple
+        # get-or-create helper so the endpoint still works in
+        # that mode.
+        store = getattr(websocket.app.state, "y_bridge_store", None)
+        if store is None:
+            raw = websocket.app.state.persistent_store
+            store = PersistentStoreAdapter(raw)
+        bridges = getattr(websocket.app.state, "y_bridges", None)
+        bridge = get_or_create_bridge(session_id, store=store, bridges=bridges)
 
     # Per-socket fan-out queue. The pycrdt observer fires
     # synchronously inside `apply_update` and is forbidden from
@@ -104,11 +107,20 @@ async def form_collab_ws(websocket: WebSocket, session_id: str) -> None:
     try:
         # Send the current state to the new client. We send this
         # BEFORE entering the receive loop so the UI can render the
-        # current form state on connect. NOTE: this initial send is
-        # NOT routed through the observer — it's a one-shot state
-        # vector dump, not a delta.
-        state_bytes = bytes(bridge._doc.get_state())  # noqa: SLF001 — Y.Doc state vector
-        await websocket.send_bytes(b"\x00" + state_bytes)
+        # current form state on (re)connect. NOTE: this initial send is
+        # NOT routed through the observer — it's a one-shot sync frame
+        # containing the FULL doc state, not a delta.
+        #
+        # This must be `bridge.get_state_bytes()` (full Y.Doc state),
+        # NOT `bridge._doc.get_state()` (state vector — a tiny
+        # version-marker blob). A y-websocket client that receives the
+        # state vector as an "update" ends up with an empty local
+        # Y.Doc and the FORM tab renders blank fields. The same bug
+        # used to apply on every reconnect — leaving and returning to
+        # the FORM tab closed the WS, the new WS reopened and got the
+        # state vector, and the persisted fields were invisible until
+        # the worker wrote a new delta.
+        await websocket.send_bytes(b"\x00" + bridge.get_state_bytes())
         while True:
             data = await websocket.receive_bytes()
             if not data:

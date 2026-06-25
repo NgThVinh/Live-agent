@@ -87,6 +87,23 @@ class YBridge:
         """Snapshot the form map as a plain dict. Read-only."""
         return dict(self._form)
 
+    def get_state_bytes(self) -> bytes:
+        """Return the full Y.Doc state as bytes.
+
+        This is the payload a y-websocket client needs in order to
+        bootstrap its own local Y.Doc on (re)connect. It is the same
+        as `Y.encodeStateAsUpdate(doc)` from the JS side, or
+        `bridge._doc.get_update()` raw.
+
+        Note: do NOT confuse this with `self._doc.get_state()` — that
+        returns the *state vector* (a tiny version-marker blob),
+        which a y-websocket client cannot use to reconstruct the
+        doc. Sending the state vector on connect leaves the client
+        with an empty Y.Doc and the FORM tab renders blank fields
+        even though the server's doc has content.
+        """
+        return bytes(self._doc.get_update())
+
     # --- live subscribers ---
 
     def subscribe(self, subscriber_id: Any, callback: SubscriberCallback) -> None:
@@ -248,7 +265,13 @@ class YBridge:
 
 
 def cold_start_from_jsonl(
-    session_id: str, *, store: "_StoreProto", jsonl_dir: Path, snapshot_every: int = 25
+    session_id: str,
+    *,
+    store: "_StoreProto",
+    jsonl_dir: Path,
+    snapshot_every: int = 25,
+    conflict_detector: ConflictDetector | None = None,
+    on_conflict: ConflictCallback | None = None,
 ) -> "YBridge":
     """Rebuild a session's Y.Doc state from the JSONL audit log.
 
@@ -260,8 +283,20 @@ def cold_start_from_jsonl(
       3. If no snapshot, fall back to replaying every `form_update`
          event in chronological order — this is the path for sessions
          that started before the snapshot feature landed.
+
+    `conflict_detector` and `on_conflict` are wired on the new bridge
+    so cold-started bridges behave identically to live ones for the
+    AG-UI conflict event path. The replay itself uses raw
+    `apply_update` (not `agent_update` / `user_edit`) — historical
+    writes are already-settled facts, not new conflicts.
     """
-    bridge = YBridge(session_id=session_id, store=store, snapshot_every=snapshot_every)
+    bridge = YBridge(
+        session_id=session_id,
+        store=store,
+        snapshot_every=snapshot_every,
+        conflict_detector=conflict_detector,
+        on_conflict=on_conflict,
+    )
     snapshot_line: tuple[datetime, str] | None = None
     later: list[tuple[datetime, str]] = []
     older: list[tuple[datetime, dict]] = []  # for the no-snapshot fallback

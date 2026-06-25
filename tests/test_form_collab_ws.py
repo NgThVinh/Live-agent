@@ -60,8 +60,10 @@ def test_websocket_receives_agent_update_after_connect(tmp_path: Path, monkeypat
     This is the exact path the FORM tab uses to render fields live
     while the extraction worker is still running. Without the
     bridge's doc observer, the client only ever receives the
-    initial state vector and never sees subsequent writes.
+    initial state and never sees subsequent writes.
     """
+    from pycrdt import Doc, Map
+
     from src.forms_runtime.registry import set_catalog
     from src.forms_runtime.spec import FormYamlSpec
     from src.forms_runtime.y_bridge import get_or_create_bridge
@@ -88,18 +90,33 @@ def test_websocket_receives_agent_update_after_connect(tmp_path: Path, monkeypat
             "s-live", store=app.state.y_bridge_store, bridges=app.state.y_bridges,
         )
 
+        # Pre-populate a field BEFORE the client connects. This
+        # makes the "initial sync frame must be the full doc
+        # state" assertion meaningful — an empty doc would pass
+        # the old `len > 1` check even if we were sending the
+        # state vector (a small but non-empty blob).
+        bridge.agent_update({"chief_complaint": "headache"})
+
         with client.websocket_connect("/api/v1/sessions/s-live/form-collab") as ws:
-            # Drain the initial sync-step-1 frame.
+            # The server sends the FULL doc state on connect, not
+            # the state vector. Apply it to a fresh peer Y.Doc and
+            # verify the field is present — this is the regression
+            # test for the "fields disappear when leaving and
+            # returning to the FORM tab" bug.
             initial = ws.receive()
             assert initial is not None
-            # `bytes` is the wire format; the first byte is the
-            # message type (0 = sync-step-1 / state vector).
-            assert initial["bytes"][0] == 0
+            assert initial["bytes"][0] == 0  # leading message-type byte
+            peer = Doc()
+            peer.get("form", type=Map)
+            peer.apply_update(bytes(initial["bytes"][1:]))
+            assert peer.get("form", type=Map).to_py() == {
+                "chief_complaint": "headache",
+            }
 
-            # Now have the worker write a new field. The client
+            # Now have the worker write another field. The client
             # should receive a fan-out delta (also framed as
             # `b"\x00" + delta`).
-            bridge.agent_update({"chief_complaint": "headache"})
+            bridge.agent_update({"symptoms": "fever"})
             msg = ws.receive()
             assert msg is not None
             assert msg["bytes"][0] == 0
@@ -163,6 +180,174 @@ def test_websocket_receives_worker_update_via_app_state_registry(
             assert msg is not None
             assert msg["bytes"][0] == 0
             assert len(msg["bytes"]) > 1
+
+
+def _make_persistent_store(dir_path: Path):
+    """Build a JSONLStore pointed at `dir_path` with small flush
+    tunings so tests don't have to wait for the default 250ms batch
+    interval. The store is started in the lifespan, not here.
+    """
+    from src.persistence import JSONLStore
+
+    return JSONLStore(
+        dir=dir_path,
+        queue_capacity=128,
+        batch_size=8,
+        batch_interval_ms=50,
+    )
+
+
+def test_cold_start_restores_form_state_from_jsonl(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """When the in-memory bridge registry is empty (process restart,
+    or any code path that drops a bridge), the factory MUST cold-start
+    from the JSONL audit log so the FORM tab shows the persisted
+    fields instead of empty ones.
+
+    Regression test for the user's complaint: "I thought the form
+    should be saved into persistent store." The store IS being
+    written — the gap was that nothing ever READ it back into a
+    fresh in-memory bridge.
+    """
+    import asyncio
+
+    from src.forms_runtime.registry import set_catalog
+    from src.forms_runtime.spec import FormYamlSpec
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    persistent_dir = tmp_path / "data"
+    set_catalog({
+        "form.outpatient_exam": FormYamlSpec(
+            type="form.outpatient_exam", title="Outpatient", description="",
+            fields=(), output_schema={"type": "object"}, prompt="",
+        ),
+    })
+    from src.app import create_app
+
+    # Inject a store pointing at our temp dir directly — the
+    # lifespan honors `app.state.persistent_store` over
+    # `settings.persistent.DIR`, which is the only way to redirect
+    # the on-disk audit log without mutating the cached settings
+    # singleton.
+    store = _make_persistent_store(persistent_dir)
+    app = create_app(
+        sessions_dir=tmp_path / "sessions",
+        persistent_dir=persistent_dir,
+        forms_dir=tmp_path / "forms",
+        persistent_store=store,
+    )
+    client = TestClient(app)
+    with client:
+        # 1) Write a field through the lifespan-installed factory.
+        bridge = app.state.get_y_bridge("s-cold")
+        bridge.agent_update({"chief_complaint": "headache"})
+        bridge.agent_update({"symptoms": "fever"})
+
+        # 2) Force the persistent-store drain task to flush. `stop()`
+        # drains the queue synchronously, which is the cleanest way
+        # to make sure the file is on disk before we tear down the app.
+        asyncio.run(app.state.persistent_store.stop())
+        jsonl_files = list(persistent_dir.rglob("s-cold.jsonl"))
+        assert jsonl_files, "JSONL file should exist after agent_update"
+        # Confirm both fields made it to the audit log so the
+        # cold-start replay has something to restore.
+        content = jsonl_files[0].read_text()
+        assert "form_update" in content
+        assert "chief_complaint" in content
+        assert "symptoms" in content
+
+    # 3) Simulate a process restart: build a fresh app against the
+    # SAME persistent_dir. Its `y_bridges` registry starts empty,
+    # so the factory must cold-start from the JSONL we just wrote.
+    store2 = _make_persistent_store(persistent_dir)
+    app2 = create_app(
+        sessions_dir=tmp_path / "sessions",
+        persistent_dir=persistent_dir,
+        forms_dir=tmp_path / "forms",
+        persistent_store=store2,
+    )
+    client2 = TestClient(app2)
+    with client2:
+        assert app2.state.y_bridges == {}, "fresh app must start with empty registry"
+        restored = app2.state.get_y_bridge("s-cold")
+        # The bridge must be a brand-new instance — cold-start, not
+        # a memoised return from a registry the new app doesn't have.
+        assert restored is not app.state.y_bridges.get("s-cold")
+        # And it must carry the persisted fields.
+        assert restored.y_to_json() == {
+            "chief_complaint": "headache",
+            "symptoms": "fever",
+        }
+
+
+def test_websocket_serves_cold_started_state_on_connect(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """End-to-end cold-start through the WS endpoint.
+
+    Same regression as `test_cold_start_restores_form_state_from_jsonl`
+    but from the client's perspective: open a fresh WS to a session
+    that has JSONL data but no live bridge, and verify the initial
+    sync frame delivers the persisted fields.
+    """
+    import asyncio
+
+    from pycrdt import Doc, Map
+
+    from src.forms_runtime.registry import set_catalog
+    from src.forms_runtime.spec import FormYamlSpec
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    persistent_dir = tmp_path / "data"
+    set_catalog({
+        "form.outpatient_exam": FormYamlSpec(
+            type="form.outpatient_exam", title="Outpatient", description="",
+            fields=(), output_schema={"type": "object"}, prompt="",
+        ),
+    })
+    from src.app import create_app
+
+    store = _make_persistent_store(persistent_dir)
+    app = create_app(
+        sessions_dir=tmp_path / "sessions",
+        persistent_dir=persistent_dir,
+        forms_dir=tmp_path / "forms",
+        persistent_store=store,
+    )
+    client = TestClient(app)
+    with client:
+        bridge = app.state.get_y_bridge("s-e2e-cold")
+        bridge.agent_update({"chief_complaint": "headache"})
+
+        # Force the JSONL to flush so cold-start has something to read.
+        asyncio.run(app.state.persistent_store.stop())
+
+    # Fresh app, empty registry — must cold-start from JSONL.
+    store2 = _make_persistent_store(persistent_dir)
+    app2 = create_app(
+        sessions_dir=tmp_path / "sessions",
+        persistent_dir=persistent_dir,
+        forms_dir=tmp_path / "forms",
+        persistent_store=store2,
+    )
+    client2 = TestClient(app2)
+    with client2:
+        with client2.websocket_connect(
+            "/api/v1/sessions/s-e2e-cold/form-collab"
+        ) as ws:
+            initial = ws.receive()
+            assert initial is not None
+            assert initial["bytes"][0] == 0
+            # Apply the initial frame to a peer Y.Doc and verify
+            # the field landed — the same property the JS hook
+            # relies on for FORM tab rendering.
+            peer = Doc()
+            peer.get("form", type=Map)
+            peer.apply_update(bytes(initial["bytes"][1:]))
+            assert peer.get("form", type=Map).to_py() == {
+                "chief_complaint": "headache",
+            }
 
 
 def test_websocket_does_not_echo_inbound_update_back_to_sender(

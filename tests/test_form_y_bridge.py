@@ -84,6 +84,33 @@ def test_bridge_cold_start_from_snapshot() -> None:
     assert bridge_b.y_to_json() == {"cc": "headache", "dx": "tension HA"}
 
 
+def test_bridge_get_state_bytes_returns_restoreable_update() -> None:
+    """`get_state_bytes()` is the payload the y-websocket endpoint
+    sends to a connecting client. It MUST be a real Y.Doc update —
+    applying it to a fresh peer Y.Doc reproduces the form state.
+
+    Regression for the bug where the endpoint sent `get_state()`
+    (state vector — a tiny version-marker blob) instead. Sending
+    the state vector left the client with an empty Y.Doc and the
+    FORM tab rendered blank fields.
+    """
+    from pycrdt import Doc, Map
+
+    store = _StubStore()
+    bridge = YBridge(session_id="s1", store=store, snapshot_every=100)
+    bridge.agent_update({"chief_complaint": "headache"})
+    bridge.agent_update({"symptoms": "fever"})
+
+    # Bootstrap a fresh peer Y.Doc from the bridge's payload.
+    peer = Doc()
+    peer.get("form", type=Map)
+    peer.apply_update(bridge.get_state_bytes())
+    assert peer.get("form", type=Map).to_py() == {
+        "chief_complaint": "headache",
+        "symptoms": "fever",
+    }
+
+
 def test_bridge_fires_on_conflict_when_user_overwrites_agent() -> None:
     """Production wiring: a real `ConflictDetector` + `on_conflict`
     callback attached to the bridge must surface divergent

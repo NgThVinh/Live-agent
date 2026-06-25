@@ -80,6 +80,7 @@ async def lifespan(app: FastAPI):
     from src.forms_runtime.persistent_adapter import PersistentStoreAdapter
     from src.forms_runtime.y_bridge import (
         YBridge,
+        cold_start_from_jsonl,
         drop_bridge,
         get_or_create_bridge,
     )
@@ -87,6 +88,7 @@ async def lifespan(app: FastAPI):
     _y_bridge_store = PersistentStoreAdapter(persistent)
     app.state.y_bridges: dict[str, YBridge] = {}
     app.state.y_bridge_store = _y_bridge_store
+    _jsonl_dir = Path(settings.persistent.DIR)
 
     def _make_conflict_callback(session_id: str):
         """Capture the session_id in a closure so the bridge can
@@ -111,15 +113,36 @@ async def lifespan(app: FastAPI):
         return _on_conflict
 
     def _get_or_create_y_bridge(sid: str) -> YBridge:
+        # Fast path: the bridge is already live in this process.
+        # Covers every WS reconnect within a single backend lifetime —
+        # the in-memory doc has the latest form state, no replay
+        # needed.
+        bridge = app.state.y_bridges.get(sid)
+        if bridge is not None:
+            return bridge
+        # Cold-start path: a fresh bridge for a session we have
+        # never seen in this process (typically: the backend was
+        # restarted since the session last wrote). The form data IS
+        # in the JSONL audit log (the worker's `bridge.agent_update`
+        # enqueues it via `PersistentStoreAdapter`) — we just need
+        # to replay it into the new in-memory Y.Doc so the FORM tab
+        # shows the persisted fields on first connect. Without this,
+        # a backend restart would surface as "all my fields
+        # disappeared" even though no data was actually lost.
         detector = ConflictDetector()
-        return get_or_create_bridge(
+        new_bridge = cold_start_from_jsonl(
             sid,
-            bridges=app.state.y_bridges,
             store=_y_bridge_store,  # type: ignore[arg-type]
+            jsonl_dir=_jsonl_dir,
             snapshot_every=settings.y_bridge.SNAPSHOT_EVERY,
             conflict_detector=detector,
             on_conflict=_make_conflict_callback(sid),
         )
+        # Race-safe publish: if a concurrent caller already inserted
+        # a bridge for this session_id (two WS connects at once),
+        # use theirs and discard ours. The discarded bridge never
+        # received any traffic, so dropping it is safe.
+        return app.state.y_bridges.setdefault(sid, new_bridge)
 
     def _drop_y_bridge(sid: str) -> None:
         drop_bridge(sid, bridges=app.state.y_bridges)
