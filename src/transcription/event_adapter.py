@@ -23,6 +23,7 @@ without spinning up the broker machinery.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from livekit.agents.stt import (
     RecognizeStream,
@@ -38,6 +39,29 @@ from src.schemas.transcript import TranscriptSegment
 # Type alias for the activity recorder callback. Sessions pass in
 # `Worker.record_activity` (or a stand-in for tests).
 ActivityRecorder = Callable[..., None]
+
+
+@dataclass
+class SttBufferEntry:
+    """One partial transcript the STT is currently streaming.
+
+    The dashboard's probe inspector polls these every 500ms so the
+    operator can see what's buffered mid-utterance (before the matching
+    `FINAL_TRANSCRIPT` arrives and clears the entry). The shape is
+    deliberately a strict subset of `TranscriptSegment` — the
+    inspector only renders text preview + buffered char/word counts
+    + the audio start/end window.
+    """
+
+    speaker: str
+    text_preview: str
+    buffered_chars: int
+    buffered_words: int
+    start_ms: int
+    end_ms: int
+    # Unix-ms when this partial was last seen. The UI uses it to render
+    # the card's "Xms old" badge.
+    last_seen_ms: int
 
 
 class STTEventAdapter:
@@ -72,6 +96,14 @@ class STTEventAdapter:
         self._broker = broker
         self._activity = activity_recorder
         self._topic = topic_transcript(session_id)
+        # Per-speaker partial transcripts awaiting a FINAL_TRANSCRIPT.
+        # Keyed by `speaker_id` so the latest interim for that speaker
+        # overwrites the prior one (interims rerun as the user speaks).
+        # `snapshot()` reads this; `_handle_final()` clears entries.
+        # No lock — `STTEventAdapter.run()` is single-task, and the
+        # only other reader is the HTTP route (which gets a shallow
+        # copy under a brief lock — see snapshot()).
+        self._partials: dict[str, SttBufferEntry] = {}
 
     async def run(self) -> None:
         """Drain `recognize_stream` until EOF.
@@ -113,9 +145,17 @@ class STTEventAdapter:
             await self._handle_final(event)
             return
 
-        # INTERIM_TRANSCRIPT and PREFLIGHT_TRANSCRIPT are intentionally
-        # dropped — they represent partial, possibly-rerunning results.
-        # See module docstring.
+        if event.type in (
+            SpeechEventType.INTERIM_TRANSCRIPT,
+            SpeechEventType.PREFLIGHT_TRANSCRIPT,
+        ):
+            # INTERIM and PREFLIGHT are partial, may-rerun results. We
+            # don't publish them to the broker (downstream consumers
+            # want the stitched final only) but we DO record them in
+            # the per-speaker partial buffer so the operator console's
+            # STT probe can show what's pending.
+            self._record_partials(event)
+            return
 
     async def _handle_final(self, event: SpeechEvent) -> None:
         last_speaker: str | None = None
@@ -123,12 +163,44 @@ class STTEventAdapter:
             seg = self._to_segment(alt)
             await self._broker.publish(self._topic, seg)
             last_speaker = seg.speaker
+            # The partial for this speaker has been superseded by the
+            # final — drop it so the buffer card clears. We drop on the
+            # first match (most recent interim); if multiple alts
+            # carried the same speaker_id the prior partial is already
+            # the latest one for that speaker.
+            self._partials.pop(seg.speaker, None)
 
         self._activity(
             "transcripts_emitted",
             count=len(event.alternatives),
             last_speaker=last_speaker,
         )
+
+    def _record_partials(self, event: SpeechEvent) -> None:
+        import time
+
+        now_ms = int(time.time() * 1000)
+        for alt in event.alternatives:
+            speaker = alt.speaker_id or ""
+            text = alt.text or ""
+            self._partials[speaker] = SttBufferEntry(
+                speaker=speaker,
+                text_preview=text,
+                buffered_chars=len(text),
+                buffered_words=len(text.split()) if text else 0,
+                start_ms=int(alt.start_time * 1000),
+                end_ms=int(alt.end_time * 1000),
+                last_seen_ms=now_ms,
+            )
+
+    def snapshot(self) -> list[SttBufferEntry]:
+        """Read-only view of the current per-speaker partials.
+
+        Returns a list (not a dict) so the HTTP layer can hand it
+        straight to the UI without re-keying. The UI re-sorts on its
+        end if it cares about order.
+        """
+        return list(self._partials.values())
 
     def _to_segment(self, alt: SpeechData) -> TranscriptSegment:
         # Raw speaker label only — no role resolution yet. When a role

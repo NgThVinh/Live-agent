@@ -515,3 +515,10 @@ class SessionBridge:
             ),
             "closed": self._closed,
         }
+
+    def stt_buffer_snapshot(self) -> list[object]:
+        """Current per-speaker partial transcripts, or `[]` if no
+        adapter is wired (e.g. bridge hasn't started yet)."""
+        if self._adapter is None:
+            return []
+        return self._adapter.snapshot()

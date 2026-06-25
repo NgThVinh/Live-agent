@@ -209,6 +209,155 @@ async def test_interim_transcript_is_dropped() -> None:
     await broker.stop()
 
 
+async def test_interim_transcript_is_recorded_in_partial_buffer() -> None:
+    """INTERIM_TRANSCRIPT must not hit the broker, but the operator
+    console's `/stt-buffer` endpoint reads its text preview from
+    `adapter.snapshot()`. Confirm one interim lands one entry."""
+    from src.transcription.event_adapter import STTEventAdapter
+
+    stream = _FakeRecognizeStream(
+        events=[
+            _make_event(
+                SpeechEventType.INTERIM_TRANSCRIPT,
+                text="how are you",
+                speaker_id="SPEAKER_00",
+                start_time=0.5,
+                end_time=1.2,
+            ),
+        ],
+    )
+    broker = MemoryBroker()
+    await broker.start()
+    activity = _ActivityRecorder()
+    adapter = STTEventAdapter(
+        "s1",
+        recognize_stream=stream,  # type: ignore[arg-type]
+        broker=broker,
+        activity_recorder=activity,
+    )
+
+    await adapter.run()
+    snap = adapter.snapshot()
+    assert len(snap) == 1
+    entry = snap[0]
+    assert entry.speaker == "SPEAKER_00"
+    assert entry.text_preview == "how are you"
+    assert entry.buffered_chars == len("how are you")
+    assert entry.buffered_words == 3
+    assert entry.start_ms == 500
+    assert entry.end_ms == 1200
+    assert entry.last_seen_ms > 0
+    await broker.stop()
+
+
+async def test_subsequent_interim_overwrites_prior_for_same_speaker() -> None:
+    """The latest interim for a speaker is what the inspector should
+    show — older partials for that speaker get overwritten."""
+    from src.transcription.event_adapter import STTEventAdapter
+
+    stream = _FakeRecognizeStream(
+        events=[
+            _make_event(
+                SpeechEventType.INTERIM_TRANSCRIPT,
+                text="how are",
+                speaker_id="SPEAKER_00",
+            ),
+            _make_event(
+                SpeechEventType.INTERIM_TRANSCRIPT,
+                text="how are you feeling",
+                speaker_id="SPEAKER_00",
+            ),
+        ],
+    )
+    broker = MemoryBroker()
+    await broker.start()
+    activity = _ActivityRecorder()
+    adapter = STTEventAdapter(
+        "s1",
+        recognize_stream=stream,  # type: ignore[arg-type]
+        broker=broker,
+        activity_recorder=activity,
+    )
+
+    await adapter.run()
+    snap = adapter.snapshot()
+    assert len(snap) == 1
+    assert snap[0].text_preview == "how are you feeling"
+    assert snap[0].buffered_words == 4
+    await broker.stop()
+
+
+async def test_interim_for_two_speakers_kept_separately() -> None:
+    """Two speakers' partials are independent — neither clobbers the other."""
+    from src.transcription.event_adapter import STTEventAdapter
+
+    stream = _FakeRecognizeStream(
+        events=[
+            _make_event(
+                SpeechEventType.INTERIM_TRANSCRIPT,
+                text="I've had a headache",
+                speaker_id="SPEAKER_00",
+            ),
+            _make_event(
+                SpeechEventType.INTERIM_TRANSCRIPT,
+                text="how long has it",
+                speaker_id="SPEAKER_01",
+            ),
+        ],
+    )
+    broker = MemoryBroker()
+    await broker.start()
+    activity = _ActivityRecorder()
+    adapter = STTEventAdapter(
+        "s1",
+        recognize_stream=stream,  # type: ignore[arg-type]
+        broker=broker,
+        activity_recorder=activity,
+    )
+
+    await adapter.run()
+    snap = {e.speaker: e for e in adapter.snapshot()}
+    assert set(snap) == {"SPEAKER_00", "SPEAKER_01"}
+    assert snap["SPEAKER_00"].text_preview == "I've had a headache"
+    assert snap["SPEAKER_01"].text_preview == "how long has it"
+    await broker.stop()
+
+
+async def test_final_transcript_clears_partial_for_same_speaker() -> None:
+    """On FINAL_TRANSCRIPT the partial for that speaker is dropped —
+    the inspector card should clear."""
+    from src.transcription.event_adapter import STTEventAdapter
+
+    stream = _FakeRecognizeStream(
+        events=[
+            _make_event(
+                SpeechEventType.INTERIM_TRANSCRIPT,
+                text="I've had a headache",
+                speaker_id="SPEAKER_00",
+            ),
+            _make_event(
+                SpeechEventType.FINAL_TRANSCRIPT,
+                text="I've had a headache for three days.",
+                speaker_id="SPEAKER_00",
+            ),
+        ],
+    )
+    broker = MemoryBroker()
+    await broker.start()
+    activity = _ActivityRecorder()
+    adapter = STTEventAdapter(
+        "s1",
+        recognize_stream=stream,  # type: ignore[arg-type]
+        broker=broker,
+        activity_recorder=activity,
+    )
+
+    await adapter.run()
+    # The interim for SPEAKER_00 is gone — the final has stitched it.
+    assert adapter.snapshot() == []
+    await broker.stop()
+
+
 async def test_start_of_speech_records_activity() -> None:
     """VAD onset is a meaningful signal — record it for the dashboard."""
     from src.transcription.event_adapter import STTEventAdapter
