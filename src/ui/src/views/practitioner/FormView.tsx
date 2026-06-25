@@ -2,7 +2,7 @@ import type { UIComponent } from '../../agent/types';
 
 const FIELD_LABELS: Record<string, string> = {
   chief_complaint: 'Chief Complaint',
-  medical_history: 'Medical History',
+  medical_history: 'History of Present Illness',
   symptoms: 'Symptoms',
   clinical_findings: 'Clinical Findings',
   diagnosis: 'Diagnosis',
@@ -10,39 +10,65 @@ const FIELD_LABELS: Record<string, string> = {
   prescriptions: 'Prescriptions',
 };
 
+// Field metadata used by the rail. Only `chief_complaint` and `hpi` open
+// by default — the rest are collapsed to keep the chart scannable.
+const FIELD_ORDER: Array<{ key: string; open: boolean }> = [
+  { key: 'chief_complaint', open: true },
+  { key: 'medical_history', open: true },
+  { key: 'symptoms', open: false },
+  { key: 'clinical_findings', open: false },
+  { key: 'diagnosis', open: false },
+  { key: 'lab_orders', open: false },
+  { key: 'prescriptions', open: false },
+];
+
 interface Props { form: UIComponent | undefined }
 
 export function FormView({ form }: Props) {
   if (!form) return null;
   const fields = (form.props.fields ?? {}) as Record<string, string | string[] | null | undefined>;
+
   return (
-    <section style={{ padding: 24 }}>
-      <h2>{form.title ?? 'Outpatient Examination'}</h2>
-      <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-        <tbody>
-          {Object.keys(FIELD_LABELS).map((k) => {
-            const v = fields[k];
-            const filled = v != null && v !== '' && !(Array.isArray(v) && v.length === 0);
-            return (
-              <tr key={k} style={{ borderBottom: '1px solid #eee' }}>
-                <td style={{ padding: 12, width: 200, fontWeight: 500 }}>{FIELD_LABELS[k]}</td>
-                <td style={{ padding: 12 }}>
-                  {Array.isArray(v) ? (
-                    <ul style={{ margin: 0, paddingLeft: 16 }}>
-                      {v.map((item, i) => <li key={i}>{item}</li>)}
-                    </ul>
+    <section className="emr-chart" aria-label="Outpatient examination chart">
+      <header className="emr-chart-head">
+        <div className="emr-chart-title">{form.title ?? 'Outpatient Examination'}</div>
+        <div className="emr-chart-sub">Encounter · AI-assisted documentation</div>
+      </header>
+
+      <div className="emr-chart-body">
+        {FIELD_ORDER.map(({ key, open }) => {
+          const v = fields[key];
+          const filled = v != null && v !== '' && !(Array.isArray(v) && v.length === 0);
+          return (
+            <details key={key} className="emr-section" open={open}>
+              <summary>
+                <span className="emr-section-chevron" aria-hidden="true">▶</span>
+                <span className="emr-section-title">{FIELD_LABELS[key]}</span>
+                <span className={`emr-section-flag ${filled ? 'filled' : 'empty'}`}>
+                  {filled ? '✓ AI-filled' : 'pending'}
+                </span>
+              </summary>
+              <div className="emr-section-body">
+                {Array.isArray(v) ? (
+                  v.length === 0 ? (
+                    <div className="emr-section-value empty">—</div>
                   ) : (
-                    <span>{v ?? <em style={{ color: '#999' }}>—</em>}</span>
-                  )}
-                </td>
-                <td style={{ padding: 12, width: 120, textAlign: 'right' }}>
-                  {filled ? <span style={{ color: '#0a0' }}>✓ AI-filled</span> : null}
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+                    <div className="emr-section-value">
+                      <ul>
+                        {v.map((item, i) => <li key={i}>{item}</li>)}
+                      </ul>
+                    </div>
+                  )
+                ) : (
+                  <div className={`emr-section-value ${filled ? '' : 'empty'}`}>
+                    {filled ? v : '—'}
+                  </div>
+                )}
+              </div>
+            </details>
+          );
+        })}
+      </div>
     </section>
   );
 }
