@@ -179,7 +179,6 @@ export const TRACE_FILTERS: Array<{ key: string; label: string }> = [
 export const TIMELINE_TRACKS = [
   { code: 'AI', label: 'audio-ingress', color: '#4dabf7' },
   { code: 'ST', label: 'stt',           color: '#d62828' },
-  { code: 'GK', label: 'gatekeeper',    color: '#c47b00' },
   { code: 'CP', label: 'copilot',       color: '#1a8754' },
   { code: 'EX', label: 'extractor',     color: '#1565c0' },
   { code: 'SM', label: 'summarizer',    color: '#6b46c1' },
