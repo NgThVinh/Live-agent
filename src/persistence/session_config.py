@@ -25,6 +25,10 @@ class SessionConfig(BaseModel):
     form_type: str = "form.outpatient_exam"
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     name: str | None = Field(default=None, max_length=200)
+    # SHA-256 of the YAML bytes at mint time. Detects "the YAML changed
+    # since this session started" without versioning. Optional for
+    # back-compat with sessions minted before this field existed.
+    form_sha: str = ""
 
 
 def save_session_config(dir: Path, config: SessionConfig) -> Path:

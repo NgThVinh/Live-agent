@@ -1,78 +1,38 @@
-"""Registry of supported clinical form types.
+"""Compatibility shim for the form registry.
 
-Each form type has a `FormSpec` describing:
-  * the canonical `type` string used on the wire
-  * the field schema (allowed keys + their Python types)
-  * the pydantic-ai agent factory (lazy — only built when needed)
-  * the Pydantic output schema the agent must conform to
+The YAML-driven registry lives in `src.forms_runtime.registry` and is
+populated at boot from `forms/*.yaml` by `app.lifespan`. The legacy
+hardcoded `FormSpec` / `FORM_REGISTRY` (pre-2026-06-25) is still used
+by the worker / AGUI bus and the existing `test_form_registry.py`
+suite. Both are re-exported from here so existing imports continue to
+work:
 
-Today the registry has one entry: `form.outpatient_exam`. Future form
-types (consultation, discharge summary) add their own entries here.
+  - `from src.agents.form_registry import resolve_form_spec` →
+    legacy `FormSpec` (dict-backed, no YAML dependency)
+  - `from src.agents.form_registry import FormSpec, FORM_REGISTRY,
+    build_outpatient_exam_agent` → legacy symbols
+  - `from src.agents.form_registry import get, get_catalog,
+    list_specs, set_catalog` → new YAML-driven accessors
+
+Note: `resolve_form_spec` is deliberately NOT re-exported from the
+new registry here — the legacy contract (returning `FormSpec`) is
+preserved. New code that wants the YAML shape should import
+`from src.forms_runtime.registry import resolve_form_spec` directly.
+
+A later task (Task 5/6: worker migration) will switch the worker +
+AGUI bus to consume `FormYamlSpec` from the new catalog; at that
+point the legacy module and these aliases can be removed.
 """
 
-from __future__ import annotations
-
-from collections.abc import Callable
-from dataclasses import dataclass
-from typing import TYPE_CHECKING
-
-from pydantic import BaseModel
-
-from src.agents.schemas import OutpatientExamExtraction
-
-if TYPE_CHECKING:
-    from pydantic_ai import Agent
-
-
-@dataclass(frozen=True)
-class FormSpec:
-    """Static description of one clinical form type."""
-
-    type: str
-    fields: tuple[str, ...]
-    field_types: dict[str, type]
-    agent_factory: Callable[[], "Agent[None, BaseModel]"]
-    output_schema: type[BaseModel]
-
-
-def build_outpatient_exam_agent() -> "Agent[None, OutpatientExamExtraction]":
-    """Lazy import + agent factory for the outpatient exam form."""
-    from src.agents.extractor import _build_extractor_agent
-    return _build_extractor_agent()
-
-
-FORM_REGISTRY: dict[str, FormSpec] = {
-    "form.outpatient_exam": FormSpec(
-        type="form.outpatient_exam",
-        fields=(
-            "chief_complaint",
-            "medical_history",
-            "symptoms",
-            "clinical_findings",
-            "diagnosis",
-            "lab_orders",
-            "prescriptions",
-        ),
-        field_types={
-            "chief_complaint": str,
-            "medical_history": str,
-            "symptoms": list[str],
-            "clinical_findings": str,
-            "diagnosis": str,
-            "lab_orders": list[str],
-            "prescriptions": list[str],
-        },
-        agent_factory=build_outpatient_exam_agent,
-        output_schema=OutpatientExamExtraction,
-    ),
-}
-
-
-def resolve_form_spec(form_type: str) -> FormSpec:
-    """Look up a form spec by type. Raises `ValueError` if unknown."""
-    if form_type not in FORM_REGISTRY:
-        raise ValueError(
-            f"Unknown form_type: {form_type!r}. "
-            f"Supported: {sorted(FORM_REGISTRY)}"
-        )
-    return FORM_REGISTRY[form_type]
+from src.agents._form_registry_legacy import (  # noqa: F401
+    FORM_REGISTRY,
+    FormSpec,
+    build_outpatient_exam_agent,
+    resolve_form_spec,
+)
+from src.forms_runtime.registry import (  # noqa: F401
+    get,
+    get_catalog,
+    list_specs,
+    set_catalog,
+)

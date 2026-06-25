@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 class SessionMintRequest(BaseModel):
     form_type: str = Field(default="form.outpatient_exam")
     name: str | None = Field(default=None, max_length=200)
+    form_sha: str = Field(default="", max_length=64)
 
 
 class SessionMintResponse(BaseModel):
@@ -17,6 +18,7 @@ class SessionMintResponse(BaseModel):
     created_at: datetime
     form_type: str
     name: str | None = None
+    form_sha: str = ""
 
 
 class SessionSummary(BaseModel):
@@ -27,6 +29,7 @@ class SessionSummary(BaseModel):
     status: str  # "live" | "closed"
     event_count: int
     name: str | None = None
+    form_sha: str = ""
 
 
 class SessionUpdateRequest(BaseModel):

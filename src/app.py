@@ -105,6 +105,24 @@ async def lifespan(app: FastAPI):
     if not hasattr(app.state, "sessions_dir"):
         app.state.sessions_dir = Path(settings.persistent.DIR).parent / "sessions"
 
+    # Load the YAML form catalog at boot. Missing dir → empty catalog;
+    # malformed YAML → app fails to start (loud failure beats silent
+    # miscompile). The catalog is read by session init for validation
+    # and by FormExtractionWorker for the active spec.
+    from src.forms_runtime.loader import discover_and_load
+    from src.forms_runtime.registry import set_catalog
+
+    # Default to the project-shipped `forms/` directory (next to the
+    # clinical-scribe package). Production deployments can override
+    # via `FORMS_DIR` env or `create_app(forms_dir=...)`.
+    _project_root = Path(__file__).resolve().parent.parent
+    forms_dir = getattr(app.state, "forms_dir", None) or _project_root / "forms"
+    catalog = discover_and_load(forms_dir)
+    set_catalog(catalog)
+    app.state.forms_catalog = catalog
+    app.state.forms_dir = forms_dir
+    logger.info("Loaded {} form(s) from {}", len(catalog), forms_dir)
+
     logger.info(
         "Ready. broker={} livekit_url={}",
         type(broker).__name__,
@@ -127,6 +145,7 @@ async def lifespan(app: FastAPI):
 def create_app(
     sessions_dir: Path | None = None,
     persistent_dir: Path | None = None,
+    forms_dir: Path | None = None,
     broker: object | None = None,
     persistent_store: object | None = None,
 ) -> FastAPI:
@@ -153,6 +172,8 @@ def create_app(
         app.state.sessions_dir = sessions_dir
     if persistent_dir is not None:
         app.state.persistent_dir = persistent_dir
+    if forms_dir is not None:
+        app.state.forms_dir = forms_dir
     if broker is not None:
         app.state.broker = broker
     if persistent_store is not None:

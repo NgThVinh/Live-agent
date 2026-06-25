@@ -16,7 +16,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 
-from src.agents.form_registry import resolve_form_spec
+from src.forms_runtime.registry import resolve_form_spec
 from src.memory import MemoryStore
 from src.persistence.session_config import (
     SessionConfig,
@@ -41,7 +41,13 @@ def mint_session(req: SessionMintRequest, request: Request) -> SessionMintRespon
     try:
         spec = resolve_form_spec(req.form_type)
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": str(e),
+                "valid_form_types": sorted(request.app.state.forms_catalog),
+            },
+        ) from e
     sessions_dir: Path = request.app.state.sessions_dir
     sid = f"s-{uuid.uuid4().hex[:8]}"
     cfg = SessionConfig(
@@ -49,6 +55,7 @@ def mint_session(req: SessionMintRequest, request: Request) -> SessionMintRespon
         created_at=datetime.now(UTC),
         form_type=spec.type,
         name=normalize_session_name(req.name),
+        form_sha=req.form_sha,
     )
     save_session_config(sessions_dir, cfg)
     return SessionMintResponse(
@@ -56,6 +63,7 @@ def mint_session(req: SessionMintRequest, request: Request) -> SessionMintRespon
         created_at=cfg.created_at,
         form_type=cfg.form_type,
         name=cfg.name,
+        form_sha=cfg.form_sha,
     )
 
 
@@ -77,6 +85,7 @@ def list_sessions(request: Request) -> dict:
                 status="closed" if _has_session_close(persistent_dir, cfg.session_id) else "live",
                 event_count=event_count,
                 name=cfg.name,
+                form_sha=cfg.form_sha,
             ))
     return {"sessions": [s.model_dump(mode="json") for s in sessions]}
 
@@ -95,6 +104,7 @@ def get_session(session_id: str, request: Request) -> SessionMintResponse:
         created_at=cfg.created_at,
         form_type=cfg.form_type,
         name=cfg.name,
+        form_sha=cfg.form_sha,
     )
 
 
@@ -117,6 +127,7 @@ def patch_session(
         created_at=cfg.created_at,
         form_type=cfg.form_type,
         name=cfg.name,
+        form_sha=cfg.form_sha,
     )
 
 
