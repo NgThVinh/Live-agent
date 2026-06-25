@@ -15,6 +15,7 @@ import {
   setMemory,
   setSessions,
   setSessionsLoading,
+  setFormDetail,
   clearSessionData,
   logEvent,
   pushThroughput,
@@ -206,6 +207,23 @@ export async function mintSession(
   }
 }
 
+/** Fetch the form definition for a session's form_type and store it.
+ * Called by `loadSession` after the session id is set.
+ */
+export async function loadFormDetail(formType: string) {
+  try {
+    const r = await fetch(`/api/v1/forms/${encodeURIComponent(formType)}`);
+    if (!r.ok) {
+      setFormDetail(null);
+      return;
+    }
+    const data = await r.json();
+    setFormDetail(data);
+  } catch {
+    setFormDetail(null);
+  }
+}
+
 /**
  * Switch the dashboard to a different session:
  *  1. Clear the in-memory live data (transcript/insights/form/events).
@@ -227,8 +245,20 @@ export async function loadSession(sid: string) {
   if (sid === getState().sessionId) return;
   setSessionId(sid);
   clearSessionData();
+  setFormDetail(null);
   connectWS();
   logEvent({ type: 'egress', stage: 'eg', msg: 'loading session · ' + sid });
+
+  // Resolve form_type for this session so FormPane can render labels.
+  let formType = 'form.outpatient_exam';
+  try {
+    const r = await fetch(`/api/v1/sessions/${encodeURIComponent(sid)}`);
+    if (r.ok) {
+      const cfg = await r.json();
+      if (cfg.form_type) formType = cfg.form_type;
+    }
+  } catch { /* fall through to default */ }
+  void loadFormDetail(formType);
 
   await Promise.all([
     replayHistory(sid).catch((e) => logEvent({
