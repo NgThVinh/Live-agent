@@ -13,6 +13,7 @@ import type {
   EventType,
   MemorySnapshot,
 } from '../types';
+import type { FormSummary, FormDetail, SessionSummary } from '../types/forms';
 import { shortId } from '../utils/format';
 
 export interface IngressLogEntry {
@@ -48,15 +49,6 @@ export interface FileUiState {
   chunks: number;
 }
 
-export interface SessionSummary {
-  session_id: string;
-  form_type: string;
-  status: string;
-  created_at: string;
-  last_event_at?: string | null;
-  event_count?: number;
-}
-
 export interface TelemetryState {
   // Configuration
   sessionId: string;
@@ -76,6 +68,12 @@ export interface TelemetryState {
   // Sessions list (for the CommandBar dropdown + auto-populated on mount).
   sessions: SessionSummary[];
   sessionsLoading: boolean;
+
+  // Form catalog (server-side list of available forms).
+  formCatalog: FormSummary[];
+  formCatalogLoading: boolean;
+  // Currently selected form detail (per session).
+  formDetail: FormDetail | null;
 
   // Live data
   status: ServiceStatus | null;
@@ -136,6 +134,9 @@ let _state: TelemetryState = {
   recActive: false,
   sessions: [],
   sessionsLoading: false,
+  formCatalog: [],
+  formCatalogLoading: false,
+  formDetail: null,
   status: null,
   transcript: [],
   insights: [],
@@ -221,6 +222,18 @@ export function setSessionsLoading(loading: boolean) {
   setState({ sessionsLoading: loading });
 }
 
+export function setFormCatalog(forms: FormSummary[]) {
+  setState({ formCatalog: forms, formCatalogLoading: false });
+}
+
+export function setFormCatalogLoading(loading: boolean) {
+  setState({ formCatalogLoading: loading });
+}
+
+export function setFormDetail(detail: FormDetail | null) {
+  setState({ formDetail: detail });
+}
+
 /**
  * Clear the per-session live data (transcript, insights, form, memory,
  * trace events, STT buffer). Called when switching sessions so the old
@@ -236,6 +249,7 @@ export function clearSessionData() {
     events: [],
     timelineEvents: [],
     sttBuffer: null,
+    formDetail: null,
   });
 }
 

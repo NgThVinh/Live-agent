@@ -78,15 +78,17 @@ describe('loadSession / mintSession / refreshSessionsList', () => {
   it('mintSession sends a JSON body with Content-Type (regression: bare POST returned 422)', async () => {
     // Regression: `fetch(url, { method: 'POST' })` with no body and no
     // Content-Type header made FastAPI return 422 because
-    // SessionMintRequest is a body-required model. The fix sends
-    // `body: JSON.stringify({})` plus the header.
+    // SessionMintRequest is a body-required model. The fix sends a
+    // JSON body (now carrying the catalog defaults) plus the header.
     await mintSession();
     const call = (global.fetch as any).mock.calls.find(
       (c: any[]) => c[0] === '/api/v1/sessions' && (c[1]?.method ?? 'GET') === 'POST',
     );
     expect(call).toBeTruthy();
     expect(call[1].headers['Content-Type']).toBe('application/json');
-    expect(call[1].body).toBe('{}');
+    const body = JSON.parse(call[1].body);
+    expect(body.form_type).toBe('form.outpatient_exam');
+    expect(body.form_sha).toBe('');
   });
 
   it('refreshSessionsList stores the list from GET /sessions', async () => {

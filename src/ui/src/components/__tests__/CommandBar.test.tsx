@@ -40,10 +40,12 @@ describe('CommandBar · sessions dropdown', () => {
       {
         session_id: 's-aaa', form_type: 'form.outpatient_exam', status: 'live',
         created_at: '2026-06-25T09:00:00Z', last_event_at: '2026-06-25T10:00:00Z', event_count: 12,
+        form_sha: '',
       },
       {
         session_id: 's-bbb', form_type: 'form.outpatient_exam', status: 'closed',
         created_at: '2026-06-25T08:00:00Z', last_event_at: '2026-06-25T08:30:00Z', event_count: 4,
+        form_sha: '',
       },
     ]);
     render(<CommandBar />);
@@ -64,6 +66,7 @@ describe('CommandBar · sessions dropdown', () => {
       {
         session_id: 's-aaa', form_type: 'form.outpatient_exam', status: 'live',
         created_at: '2026-06-25T09:00:00Z', last_event_at: '2026-06-25T10:00:00Z', event_count: 12,
+        form_sha: '',
       },
     ]);
     render(<CommandBar />);
@@ -118,10 +121,12 @@ describe('CommandBar · sessions dropdown', () => {
       {
         session_id: 's-current', form_type: 'form.outpatient_exam', status: 'live',
         created_at: '2026-06-25T09:00:00Z', last_event_at: '2026-06-25T10:00:00Z', event_count: 12,
+        form_sha: '',
       },
       {
         session_id: 's-other', form_type: 'form.outpatient_exam', status: 'closed',
         created_at: '2026-06-25T08:00:00Z', last_event_at: '2026-06-25T08:30:00Z', event_count: 4,
+        form_sha: '',
       },
     ]);
     render(<CommandBar />);

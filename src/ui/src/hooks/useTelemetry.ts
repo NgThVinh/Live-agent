@@ -177,16 +177,25 @@ export async function refreshSessionsList() {
   }
 }
 
-/** Mint a new session via POST /api/v1/sessions. Returns the new id. */
-export async function mintSession(): Promise<string | null> {
+/** Mint a new session via POST /api/v1/sessions.
+ *
+ * `opts.form_type` defaults to "form.outpatient_exam" if omitted.
+ * `opts.form_sha` is the catalog sha (the catalog returns a sha on
+ * the catalog entry; today the dashboard forwards empty string).
+ */
+export async function mintSession(
+  opts: { form_type?: string; form_sha?: string; name?: string } = {},
+): Promise<string | null> {
   try {
-    // Send an explicit empty JSON body with Content-Type — FastAPI
-    // requires the body field even though SessionMintRequest.form_type
-    // has a default. A bare POST with no body returns 422.
+    const body = {
+      form_type: opts.form_type ?? 'form.outpatient_exam',
+      form_sha: opts.form_sha ?? '',
+      ...(opts.name ? { name: opts.name } : {}),
+    };
     const r = await fetch('/api/v1/sessions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
+      body: JSON.stringify(body),
     });
     if (!r.ok) return null;
     const data = await r.json();
