@@ -180,7 +180,14 @@ export async function refreshSessionsList() {
 /** Mint a new session via POST /api/v1/sessions. Returns the new id. */
 export async function mintSession(): Promise<string | null> {
   try {
-    const r = await fetch('/api/v1/sessions', { method: 'POST' });
+    // Send an explicit empty JSON body with Content-Type — FastAPI
+    // requires the body field even though SessionMintRequest.form_type
+    // has a default. A bare POST with no body returns 422.
+    const r = await fetch('/api/v1/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
     if (!r.ok) return null;
     const data = await r.json();
     await refreshSessionsList();
