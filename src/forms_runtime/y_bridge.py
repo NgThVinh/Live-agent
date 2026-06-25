@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Protocol
@@ -27,6 +28,13 @@ from typing import Any, Callable, Protocol
 from pycrdt import Doc, Map
 
 from src.forms_runtime.conflict import ConflictDetector, ConflictInfo
+
+logger = logging.getLogger(__name__)
+
+
+#: A subscriber receives the raw update bytes for every doc change
+#: EXCEPT changes it itself produced (see `apply_external_update`).
+SubscriberCallback = Callable[[bytes], None]
 
 
 class _StoreProto(Protocol):
@@ -61,12 +69,85 @@ class YBridge:
         # production bridge so conflicts surface as AG-UI events.
         self._conflict_detector = conflict_detector
         self._on_conflict = on_conflict
+        # Live subscribers — y-websocket clients connect here to
+        # receive every change to the doc. The observer below fans
+        # updates out to each subscriber, EXCEPT the one that produced
+        # the change (see `apply_external_update`).
+        self._subscribers: dict[Any, SubscriberCallback] = {}
+        # Skip-set used by `apply_external_update` to avoid echoing
+        # an inbound client delta back to its source socket. This is
+        # a plain set (not thread-safe); the WS handler runs in the
+        # asyncio loop so single-threaded mutation is safe.
+        self._skip_subscriber: set[Any] = set()
+        self._doc.observe(self._on_doc_update)
 
     # --- reads ---
 
     def y_to_json(self) -> dict[str, Any]:
         """Snapshot the form map as a plain dict. Read-only."""
         return dict(self._form)
+
+    # --- live subscribers ---
+
+    def subscribe(self, subscriber_id: Any, callback: SubscriberCallback) -> None:
+        """Register `callback` to receive every doc change EXCEPT
+        changes produced by `subscriber_id` itself.
+
+        The y-websocket endpoint registers a sender keyed on the
+        WebSocket; the extraction worker is not a subscriber (it
+        writes via `agent_update`, doesn't read).
+
+        Calling subscribe twice with the same id REPLACES the prior
+        callback — last-writer-wins. Call `unsubscribe` to remove.
+        """
+        self._subscribers[subscriber_id] = callback
+
+    def unsubscribe(self, subscriber_id: Any) -> None:
+        """Remove the subscriber. Idempotent — no error if absent."""
+        self._subscribers.pop(subscriber_id, None)
+        # Make sure a half-applied skip set doesn't leak the id.
+        self._skip_subscriber.discard(subscriber_id)
+
+    def apply_external_update(self, data: bytes, *, skip: Any = None) -> None:
+        """Apply a remote (e.g. WebSocket client) update to the doc.
+
+        The pycrdt observer fires synchronously; we tag the source
+        subscriber id in `_skip_subscriber` so its own callback does
+        not get the delta echoed back. The skip is cleared before
+        returning, so subsequent changes (e.g. another client's
+        write) reach this subscriber normally.
+        """
+        if skip is not None:
+            self._skip_subscriber.add(skip)
+        try:
+            self._doc.apply_update(data)
+        finally:
+            if skip is not None:
+                self._skip_subscriber.discard(skip)
+
+    def _on_doc_update(self, event: Any) -> None:
+        """Fan-out the delta to every subscriber except the skip set.
+
+        Failures in one subscriber must not affect the others — log
+        and continue. The skip set is mutated only by
+        `apply_external_update`, which clears it before returning,
+        so we copy it for this iteration to avoid surprises if a
+        callback re-enters the bridge.
+        """
+        delta: bytes = bytes(event.update)
+        skip = frozenset(self._skip_subscriber)
+        # Snapshot subscribers so callbacks can safely call
+        # subscribe/unsubscribe without mutating the iteration set.
+        for sub_id, cb in list(self._subscribers.items()):
+            if sub_id in skip:
+                continue
+            try:
+                cb(delta)
+            except Exception:  # noqa: BLE001
+                logger.exception(
+                    "subscriber raised during fan-out session=%s sub_id=%r",
+                    self.session_id, sub_id,
+                )
 
     # --- writes ---
 
@@ -151,6 +232,9 @@ class YBridge:
         if snapshot_b64:
             self._doc.apply_update(base64.b64decode(snapshot_b64))
         self._form = self._doc.get("form", type=Map)
+        # Re-attach the live-subscriber observer: the old doc is
+        # discarded, so any prior observer handle is dead.
+        self._doc.observe(self._on_doc_update)
         self._snapshot_b64 = snapshot_b64
         self._events_since_snapshot = 0
 
