@@ -250,7 +250,6 @@ def cold_start_from_jsonl(
                 elif snapshot_line is None and rec["kind"] == "form_update":
                     older.append((ts, rec["form_update"]))
                 elif rec["kind"] in ("form_update", "form_user_edit") and snapshot_line is not None:
-                    payload = rec.get("form_update") or rec.get("form_user_edit", {}).get("form_user_edit", {})
                     delta_b64 = rec.get("y_update_b64")
                     if delta_b64:
                         later.append((ts, delta_b64))
