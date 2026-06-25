@@ -56,7 +56,15 @@ async def form_collab_ws(websocket: WebSocket, session_id: str) -> None:
     if store is None:
         raw = websocket.app.state.persistent_store
         store = PersistentStoreAdapter(raw)
-    bridge = get_or_create_bridge(session_id, store=store)
+    # CRITICAL: use the per-app registry on `app.state.y_bridges` so
+    # we land on the SAME bridge instance the extraction worker
+    # writes to. Without this, `get_or_create_bridge` falls back
+    # to the module-level `_bridges` dict, which is a SEPARATE
+    # bridge for the same session_id — the worker's `agent_update`
+    # goes to a different Y.Doc than the one this endpoint observes,
+    # and the live form pane never updates.
+    bridges = getattr(websocket.app.state, "y_bridges", None)
+    bridge = get_or_create_bridge(session_id, store=store, bridges=bridges)
 
     # Per-socket fan-out queue. The pycrdt observer fires
     # synchronously inside `apply_update` and is forbidden from
