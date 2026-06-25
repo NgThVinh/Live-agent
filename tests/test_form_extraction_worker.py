@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from src.config.scribe import GatekeeperSettings
+from src.config.scribe import FormExtractionSettings
 from src.pubsub import MemoryBroker
 from src.schemas.transcript import TranscriptSegment
 from src.workers.form_extraction_worker import FormExtractionWorker
@@ -33,8 +33,8 @@ def _seg(sid: str, speaker: str, text: str, end_ms: int = 0) -> TranscriptSegmen
     )
 
 
-def _settings() -> GatekeeperSettings:
-    return GatekeeperSettings(
+def _settings() -> FormExtractionSettings:
+    return FormExtractionSettings(
         MAX_BUFFER_MS=10_000_000,
         KEYWORDS="",
         N_TURNS=3,
@@ -95,7 +95,6 @@ async def test_force_flush_publishes_form_update_with_concatenated_text() -> Non
     await sub.__aenter__()
 
     # Stub the agent builder so we don't need a real Gemini key.
-    from src import agents as _agents_module
 
     class _StubResult:
         output = type("_O", (), {"non_empty": staticmethod(lambda: {"bp": "120/80"})})()
@@ -109,8 +108,8 @@ async def test_force_flush_publishes_form_update_with_concatenated_text() -> Non
 
     # Patch the symbol the worker imports.
     import src.workers.form_extraction_worker as mod
-    original = mod._agents_module.build_extractor_agent  # type: ignore[attr-defined]
-    mod._agents_module.build_extractor_agent = _build  # type: ignore[attr-defined]
+    original = mod._legacy_build_extractor_agent  # type: ignore[attr-defined]
+    mod._legacy_build_extractor_agent = _build  # type: ignore[attr-defined]
     try:
         worker = FormExtractionWorker(
             broker=broker, memory=None, settings=_settings(), persistent_store=None,
@@ -132,7 +131,7 @@ async def test_force_flush_publishes_form_update_with_concatenated_text() -> Non
         # Buffer is now empty.
         assert worker._buffers["s1"].is_empty  # type: ignore[attr-defined]
     finally:
-        mod._agents_module.build_extractor_agent = original  # type: ignore[attr-defined]
+        mod._legacy_build_extractor_agent = original  # type: ignore[attr-defined]
         await sub.__aexit__(None, None, None)
         await broker.stop()
 
@@ -160,8 +159,8 @@ async def test_release_persists_released_segments_and_form_update(tmp_path: Path
     class _StubAgent:
         async def run(self, prompt: str, **kwargs: Any) -> _StubResult:
             return _StubResult()
-    original = mod._agents_module.build_extractor_agent  # type: ignore[attr-defined]
-    mod._agents_module.build_extractor_agent = lambda: _StubAgent()  # type: ignore[attr-defined]
+    original = mod._legacy_build_extractor_agent  # type: ignore[attr-defined]
+    mod._legacy_build_extractor_agent = lambda: _StubAgent()  # type: ignore[attr-defined]
     try:
         worker = FormExtractionWorker(
             broker=broker, memory=None, settings=_settings(),
@@ -190,7 +189,7 @@ async def test_release_persists_released_segments_and_form_update(tmp_path: Path
         # 2 transcripts (the released segments) + 1 form_update.
         assert kinds == ["transcript", "transcript", "form_update"]
     finally:
-        mod._agents_module.build_extractor_agent = original  # type: ignore[attr-defined]
+        mod._legacy_build_extractor_agent = original  # type: ignore[attr-defined]
         await sub.__aexit__(None, None, None)
         await persistent.stop()
         await broker.stop()
@@ -214,8 +213,8 @@ async def test_empty_release_does_not_persist_form_update(tmp_path: Path) -> Non
     class _StubAgent:
         async def run(self, prompt: str, **kwargs: Any) -> _StubResult:
             return _StubResult()
-    original = mod._agents_module.build_extractor_agent  # type: ignore[attr-defined]
-    mod._agents_module.build_extractor_agent = lambda: _StubAgent()  # type: ignore[arg-type]
+    original = mod._legacy_build_extractor_agent  # type: ignore[attr-defined]
+    mod._legacy_build_extractor_agent = lambda: _StubAgent()  # type: ignore[arg-type]
     try:
         worker = FormExtractionWorker(
             broker=broker, memory=None, settings=_settings(),
@@ -237,6 +236,6 @@ async def test_empty_release_does_not_persist_form_update(tmp_path: Path) -> Non
         # Just the one transcript. No form_update.
         assert kinds == ["transcript"]
     finally:
-        mod._agents_module.build_extractor_agent = original  # type: ignore[attr-defined]
+        mod._legacy_build_extractor_agent = original  # type: ignore[attr-defined]
         await persistent.stop()
         await broker.stop()

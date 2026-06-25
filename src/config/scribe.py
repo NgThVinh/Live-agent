@@ -1,4 +1,4 @@
-"""Scribe-domain configuration: memory tier sizes + gatekeeper tuning."""
+"""Scribe-domain configuration: memory tier sizes + form-extraction tuning."""
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -10,13 +10,15 @@ class MemorySettings(BaseSettings):
     SUMMARIZE_EVERY_N_TURNS: int = 8
 
 
-class GatekeeperSettings(BaseSettings):
-    """Tuning for the form-extraction gatekeeper.
+class FormExtractionSettings(BaseSettings):
+    """Tuning for the form-extraction buffer + release gate.
 
-    The gatekeeper is owned by `FormExtractionWorker`. It buffers
-    transcript segments and only calls the form-extractor LLM when
-    the buffer crosses a relevance threshold (one of the trigger
+    Owned by `FormExtractionWorker`. Buffers transcript segments and
+    releases them when a relevance threshold fires (one of the trigger
     conditions in `FormBuffer`).
+
+    NOTE: The env prefix remains `GATEKEEPER_` for backward compatibility
+    with existing deployments; only the Python class was renamed.
     """
 
     model_config = SettingsConfigDict(env_prefix="GATEKEEPER_")

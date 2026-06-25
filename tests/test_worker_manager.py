@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from src.config.scribe import GatekeeperSettings
+from src.config.scribe import FormExtractionSettings
 from src.memory import MemoryStore
 from src.persistence import JSONLStore
 from src.pubsub import MemoryBroker
@@ -19,7 +19,7 @@ async def test_manager_starts_form_extraction_worker(tmp_path) -> None:
         mgr = WorkerManager(
             broker=broker,
             memory=memory,
-            gatekeeper_settings=GatekeeperSettings(_env_file=None),
+            form_extraction_settings=FormExtractionSettings(_env_file=None),
             persistent_store=persistent,
         )
         await mgr.start()

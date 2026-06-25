@@ -9,7 +9,7 @@ import pytest
 
 from src.agents.form_registry import resolve_legacy_form_spec
 from src.agents.schemas import OutpatientExamExtraction
-from src.config.scribe import GatekeeperSettings
+from src.config.scribe import FormExtractionSettings
 from src.pubsub import MemoryBroker
 from src.workers.form_buffer import ReleaseReason
 from src.workers.form_extraction_worker import FormExtractionWorker
@@ -41,7 +41,7 @@ class _FakeAgent:
 async def env() -> Any:
     broker = MemoryBroker()
     await broker.start()
-    settings = GatekeeperSettings(
+    settings = FormExtractionSettings(
         KEYWORDS="",
         INCLUDE_MEMORY_IN_EXTRACTOR=False,
     )

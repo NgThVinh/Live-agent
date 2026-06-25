@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
-from src.config.scribe import GatekeeperSettings
+from src.config.scribe import FormExtractionSettings
 from src.logger import logger
 from src.memory import MemoryStore
 from src.persistence import PersistentStore
@@ -37,12 +37,12 @@ class WorkerManager:
         self,
         broker: MessageBroker,
         memory: MemoryStore,
-        gatekeeper_settings: GatekeeperSettings,
+        form_extraction_settings: FormExtractionSettings,
         persistent_store: PersistentStore,
     ) -> None:
         self.broker = broker
         self.memory = memory
-        self.gatekeeper_settings = gatekeeper_settings
+        self.form_extraction_settings = form_extraction_settings
         self.persistent_store = persistent_store
         self._global_workers: list[Worker] = []
         self._started = False
@@ -67,7 +67,7 @@ class WorkerManager:
         self.form_extraction = FormExtractionWorker(
             broker=self.broker,
             memory=self.memory,
-            settings=self.gatekeeper_settings,
+            settings=self.form_extraction_settings,
             persistent_store=self.persistent_store,
         )
 

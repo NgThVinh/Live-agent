@@ -71,7 +71,7 @@ async def lifespan(app: FastAPI):
     manager = WorkerManager(
         broker=broker,
         memory=memory,
-        gatekeeper_settings=settings.gatekeeper,
+        form_extraction_settings=settings.form_extraction,
         persistent_store=persistent,
     )
 

@@ -16,7 +16,7 @@ from src.config.livekit import LiveKitSettings
 from src.config.log import LogSettings
 from src.config.pubsub import PubSubSettings
 from src.config.scribe import (
-    GatekeeperSettings,
+    FormExtractionSettings,
     MemorySettings,
     PersistentSettings,
     YBridgeSettings,
@@ -40,7 +40,7 @@ class Settings:
         self.gemini = GeminiSettings()
         self.pubsub = PubSubSettings()
         self.memory = MemorySettings()
-        self.gatekeeper = GatekeeperSettings()
+        self.form_extraction = FormExtractionSettings()
         self.persistent = PersistentSettings()
         self.y_bridge = YBridgeSettings()
         self.livekit = LiveKitSettings()
