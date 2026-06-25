@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 
 from src.api.v1.agent_sse import router as agent_sse_router
 from src.api.v1.egress import router as egress_router
+from src.api.v1.form_collab_ws import router as form_collab_ws_router
 from src.api.v1.forms import router as forms_router
 from src.api.v1.history import router as history_router
 from src.api.v1.livekit_token import router as livekit_token_router
@@ -149,6 +150,10 @@ async def lifespan(app: FastAPI):
 
     _y_bridge_store = PersistentStoreAdapter(persistent)
     app.state.y_bridges: dict[str, YBridge] = {}
+    # Expose the adapter so the y-websocket endpoint and direct bridge
+    # callers (tests) can hand the bridge a kwargs-shaped store without
+    # each having to import PersistentStoreAdapter themselves.
+    app.state.y_bridge_store = _y_bridge_store
 
     def _make_conflict_callback(session_id: str):
         """Capture the session_id in a closure so the bridge can
@@ -272,6 +277,7 @@ def _register_routes(app: FastAPI) -> None:
     app.include_router(history_router, prefix="/api/v1")
     app.include_router(agent_sse_router, prefix="/api/v1")
     app.include_router(transcripts_ws_router, prefix="/api/v1")
+    app.include_router(form_collab_ws_router, prefix="/api/v1")
     app.include_router(stt_buffer_router, prefix="/api/v1")
 
     if _STATIC_DIR.exists():
