@@ -19,6 +19,7 @@ from src.config.scribe import (
     GatekeeperSettings,
     MemorySettings,
     PersistentSettings,
+    YBridgeSettings,
 )
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -41,6 +42,7 @@ class Settings:
         self.memory = MemorySettings()
         self.gatekeeper = GatekeeperSettings()
         self.persistent = PersistentSettings()
+        self.y_bridge = YBridgeSettings()
         self.livekit = LiveKitSettings()
         self.deepgram = DeepgramSettings()
 

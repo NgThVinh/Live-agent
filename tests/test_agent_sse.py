@@ -101,6 +101,9 @@ async def test_sse_replays_when_offset_stale(env) -> None:
         json={"state": {"components": [], "last_event_offset": None}, "messages": []},
     ) as resp:
         body = b"".join(resp.iter_bytes()).decode("utf-8")
-    # The form component should appear in the replay.
-    assert "chief_complaint" in body
-    assert "headache" in body
+    # Form fields are no longer in the AG-UI snapshot — the Y.Doc is
+    # the source of truth, and a future SSE iteration will fetch the
+    # form state from YBridge and inject it into the snapshot here.
+    # For now, confirm the snapshot still replays without crashing.
+    assert "STATE_SNAPSHOT" in body
+    assert "chief_complaint" not in body

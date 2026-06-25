@@ -50,6 +50,17 @@ class CustomEvent(AGUIEvent):
     value: dict[str, Any]
 
 
+class FormConflictEvent(AGUIEvent):
+    """AG-UI CUSTOM event payload: a form field has divergent
+    user/agent values that need user resolution."""
+    type: Literal["form_conflict"] = "form_conflict"
+    field: str
+    value_user: Any
+    value_agent: Any
+    ts_user: float
+    ts_agent: float
+
+
 def agui_event_to_sse(event: AGUIEvent) -> str:
     """Serialize an AG-UI event to a Server-Sent Events frame.
 

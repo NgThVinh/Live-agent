@@ -47,3 +47,14 @@ class PersistentSettings(BaseSettings):
     QUEUE_CAPACITY: int = 1024
     BATCH_SIZE: int = 50
     BATCH_INTERVAL_MS: int = 250
+
+
+class YBridgeSettings(BaseSettings):
+    """Y.Doc bridge tuning. Snapshots are base64-encoded Y.Doc
+    state vectors written to the persistent JSONL every N form
+    events so cold start can rebuild the in-memory Y.Doc without
+    replaying the full event log."""
+
+    model_config = SettingsConfigDict(env_prefix="YBRIDGE_")
+
+    SNAPSHOT_EVERY: int = 25
