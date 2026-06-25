@@ -2,6 +2,7 @@ import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 import { fileURLToPath } from 'url';
 import { dirname, resolve } from 'path';
+import { readFileSync } from 'fs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -14,7 +15,25 @@ const __dirname = dirname(__filename);
 // var is set, both the client fetch (via `import.meta.env`) AND the
 // Vite proxy forward to the same backend — the debug UI at /debug and
 // the practitioner UI at / both work without separate configuration.
-const proxyTarget = process.env.VITE_API_BASE_URL?.trim() || 'http://localhost:8000';
+function resolveProxyTarget(): string {
+  const explicit = process.env.VITE_API_BASE_URL?.trim();
+  if (explicit) return explicit;
+  // Fall back to the backend's own port: read .env (or .env.local) for
+  // APP_PORT. The backend binds to 0.0.0.0:{APP_PORT} per src/config/app.py
+  // defaults, so localhost:{APP_PORT} reaches it.
+  for (const file of ['.env.local', '.env']) {
+    try {
+      const text = readFileSync(resolve(__dirname, '..', '..', file), 'utf8');
+      const m = text.match(/^\s*APP_PORT\s*=\s*(\d+)\s*$/m);
+      if (m) return `http://localhost:${m[1]}`;
+    } catch {
+      // file missing — try the next one
+    }
+  }
+  return 'http://localhost:8000';
+}
+
+const proxyTarget = resolveProxyTarget();
 
 export default defineConfig(({ mode }) => {
   // loadEnv lets us read .env / .env.local at config time so the
@@ -43,4 +62,3 @@ export default defineConfig(({ mode }) => {
     base: './',
   };
 });
-
