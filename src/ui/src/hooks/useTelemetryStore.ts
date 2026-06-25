@@ -350,6 +350,19 @@ export function pushFormConflict(ev: FormConflictEvent) {
     const next = [ev, ...s.formConflicts].slice(0, 50);
     return { formConflicts: next };
   });
+  // Also surface in the trace log.
+  logEvent({
+    type: 'conflict',
+    stage: 'ex',
+    msg: `${ev.field} · user=${shortVal(ev.value_user)} vs agent=${shortVal(ev.value_agent)}`,
+    payload: ev,
+  });
+}
+
+function shortVal(v: unknown): string {
+  if (v == null) return '—';
+  if (typeof v === 'string') return v.length > 40 ? v.slice(0, 40) + '…' : v;
+  return JSON.stringify(v).slice(0, 40);
 }
 
 export function pushThroughput(key: keyof TelemetryState['throughput'], value: number) {

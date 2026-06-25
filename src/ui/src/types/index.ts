@@ -174,6 +174,7 @@ export const TRACE_FILTERS: Array<{ key: string; label: string }> = [
   { key: 'form', label: 'form' },
   { key: 'summary', label: 'summary' },
   { key: 'crash', label: 'crash' },
+  { key: 'conflict', label: 'conflict' },
 ];
 
 export const TIMELINE_TRACKS = [
