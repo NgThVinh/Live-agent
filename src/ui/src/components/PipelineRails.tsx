@@ -93,11 +93,10 @@ function buildStageSnapshots(status: ServiceStatus | null, wsOpen: boolean) {
   return {
     'audio-ingress': aiSnapshot,
     stt: stSnapshot,
-    gatekeeper: global.gatekeeper?.snapshot,
     context: global.context?.snapshot,
     copilot: global.copilot?.snapshot,
-    extractor: global.extractor?.snapshot,
-    summarizer: global.summarization?.snapshot,
+    extractor: global.form_extraction?.snapshot,
+    summarizer: global.summarizer?.snapshot,
     egress: { last_activity_age_s: 0, counters: { frames_sent: 0 }, extras: {}, running: wsOpen, crash_count: 0 },
   };
 }
@@ -119,7 +118,7 @@ function RailRow({ code, label, primaryKey, color, series, snapshot, selected, o
   const isStalled =
     isRunning &&
     snapshot?.last_activity_age_s != null &&
-    snapshot.last_activity_age_s > (STALL_THRESHOLDS[code === 'AI' ? 'audio-ingress' : code === 'ST' ? 'stt' : code === 'GK' ? 'gatekeeper' : code === 'CX' ? 'context' : code === 'CP' ? 'copilot' : code === 'EX' ? 'extractor' : code === 'SM' ? 'summarizer' : 'egress'] || 60);
+    snapshot.last_activity_age_s > (STALL_THRESHOLDS[code === 'AI' ? 'audio-ingress' : code === 'ST' ? 'stt' : code === 'CX' ? 'context' : code === 'CP' ? 'copilot' : code === 'EX' ? 'extractor' : code === 'SM' ? 'summarizer' : 'egress'] || 60);
   const crashed = (snapshot?.crash_count || 0) > 0;
   const primaryCount = (snapshot?.counters?.[primaryKey]) || 0;
 

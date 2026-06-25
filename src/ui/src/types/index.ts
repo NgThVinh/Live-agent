@@ -130,7 +130,6 @@ export interface StageConfig {
 export const STAGE_CONFIGS: StageConfig[] = [
   { code: 'AI', stage: 'audio-ingress', label: 'audio ingress',  sub: 'AI · upstream audio source',  primary: 'audio_chunks_received', sparklineColor: '#1565c0' },
   { code: 'ST', stage: 'stt',           label: 'speech → text',   sub: 'ST · speech-to-text engine',  primary: 'finals_received',        sparklineColor: '#4dabf7' },
-  { code: 'GK', stage: 'gatekeeper',    label: 'gatekeeper',      sub: 'GK · semantic release filter', primary: 'releases_emitted',     sparklineColor: '#c47b00' },
   { code: 'CX', stage: 'context',       label: 'context',         sub: 'CX · short-term memory writer', primary: 'turns_appended',       sparklineColor: '#1a8754' },
   { code: 'CP', stage: 'copilot',       label: 'copilot',         sub: 'CP · Gemini insight generator', primary: 'insights_emitted',    sparklineColor: '#1a8754' },
   { code: 'EX', stage: 'extractor',     label: 'extractor',       sub: 'EX · Gemini form extractor',    primary: 'form_updates_emitted',sparklineColor: '#1565c0' },
@@ -141,7 +140,6 @@ export const STAGE_CONFIGS: StageConfig[] = [
 export const STALL_THRESHOLDS: Record<string, number> = {
   'audio-ingress': 30,
   'stt': 15,
-  'gatekeeper': 30,
   'context': 30,
   'copilot': 30,
   'extractor': 30,
@@ -151,9 +149,8 @@ export const STALL_THRESHOLDS: Record<string, number> = {
 
 export const WORKER_TO_RAIL: Record<string, string> = {
   'context': 'context',
-  'gatekeeper': 'gatekeeper',
   'copilot': 'copilot',
-  'extractor': 'extractor',
+  'form_extraction': 'extractor',
   'summarization': 'summarizer',
 };
 
