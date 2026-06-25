@@ -3,9 +3,8 @@
 
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import App from './App';
-import { PractitionerApp } from './views/practitioner/PractitionerApp';
 import './styles/globals.css';
 
 const baseUrl = (import.meta.env.VITE_API_BASE_URL as string) ?? '';
@@ -35,8 +34,9 @@ loadLiveKit()
       <React.StrictMode>
         <BrowserRouter>
           <Routes>
-            <Route path="/" element={<PractitionerApp baseUrl={baseUrl} />} />
+            <Route path="/" element={<Navigate replace to="/debug" />} />
             <Route path="/debug" element={<App baseUrl={baseUrl} />} />
+            <Route path="*" element={<Navigate replace to="/debug" />} />
           </Routes>
         </BrowserRouter>
       </React.StrictMode>,
