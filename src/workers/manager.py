@@ -12,7 +12,7 @@ without going through the broker.
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from src.config.scribe import FormExtractionSettings
 from src.logger import logger
