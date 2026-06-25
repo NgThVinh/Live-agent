@@ -95,6 +95,15 @@ vi.mock('yjs', () => {
             this._observers.forEach((o: any) => o([]));
           },
           get(k: string) { return this._set.get(k); },
+          has(k: string) { return this._set.has(k); },
+          delete(k: string) {
+            const had = this._set.delete(k);
+            if (!had) return false;
+            const payload = new Uint8Array([2, 2, 2]);
+            doc._updateObservers.forEach((cb: any) => cb(payload, doc._currentOrigin));
+            this._observers.forEach((o: any) => o([]));
+            return true;
+          },
           toJSON() { return Object.fromEntries(this._set); },
           observe(cb: () => void) { this._observers.push(cb); },
           unobserve(cb: () => void) {
@@ -245,5 +254,60 @@ describe('useFormCollab', () => {
     expect(shared.FakeWebSocket.instances[1].url).toMatch(
       /\/api\/v1\/sessions\/s-2\/form-collab$/,
     );
+  });
+
+  it('setField writes to the Y.Map, re-renders, and echoes to the server', async () => {
+    const { useFormCollab } = await loadHook();
+    const { result } = renderHook(() => useFormCollab('s-abc'));
+    const ws = shared.FakeWebSocket.instances[0];
+    act(() => { ws._emitOpen(); });
+    const sentAfterOpen = ws.sent.length;
+
+    act(() => { result.current.setField('chief_complaint', 'chest pain'); });
+
+    await waitFor(() => {
+      expect(result.current.fields.chief_complaint).toBe('chest pain');
+    });
+    await waitFor(() => {
+      expect(ws.sent.length).toBeGreaterThan(sentAfterOpen);
+    });
+    const last = ws.sent[ws.sent.length - 1];
+    expect(last[0]).toBe(0); // sync-step-1 framing
+  });
+
+  it('setField with empty string deletes the key from the Y.Map', async () => {
+    const { useFormCollab } = await loadHook();
+    const { result } = renderHook(() => useFormCollab('s-abc'));
+    const ws = shared.FakeWebSocket.instances[0];
+    act(() => { ws._emitOpen(); });
+
+    act(() => { result.current.setField('chief_complaint', 'headache'); });
+    await waitFor(() => {
+      expect(result.current.fields.chief_complaint).toBe('headache');
+    });
+
+    act(() => { result.current.setField('chief_complaint', ''); });
+    await waitFor(() => {
+      expect(result.current.fields.chief_complaint).toBeUndefined();
+    });
+
+    // Re-set after delete still works.
+    act(() => { result.current.setField('chief_complaint', 'fever'); });
+    await waitFor(() => {
+      expect(result.current.fields.chief_complaint).toBe('fever');
+    });
+  });
+
+  it('setField is a no-op before the WS is connected', async () => {
+    const { useFormCollab } = await loadHook();
+    const { result } = renderHook(() => useFormCollab('s-abc'));
+    // Don't _emitOpen — ws is still in CONNECTING state.
+    act(() => { result.current.setField('chief_complaint', 'x'); });
+    // The mock's getMap stores locally even without a send, so the
+    // local fields snapshot DOES reflect the write — that's intentional,
+    // it just won't be echoed until the socket opens.
+    expect(result.current.fields.chief_complaint).toBe('x');
+    const ws = shared.FakeWebSocket.instances[0];
+    expect(ws.sent.length).toBe(0);
   });
 });

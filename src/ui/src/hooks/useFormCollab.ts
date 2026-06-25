@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import * as Y from 'yjs';
 
 /** Subscribe to a session's Y.Doc form state via a plain WebSocket.
@@ -13,14 +13,17 @@ import * as Y from 'yjs';
  * `/api/v1/sessions/{sid}/form-collab/{sid}` which the backend rejects
  * with 403 (the session id is already baked into the path).
  *
- * Returns the live form fields (`Record<string, unknown>`) and a
- * `connected` flag. Re-renders on every Y.Map mutation.
+ * Returns the live form fields (`Record<string, unknown>`), a
+ * `connected` flag, and a `setField(name, value)` setter that mutates
+ * the local Y.Map and lets the existing `doc.on('update')` observer
+ * echo the change back to the server.
  */
 export function useFormCollab(sessionId: string | null) {
   const [fields, setFields] = useState<Record<string, unknown>>({});
   const [connected, setConnected] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const docRef = useRef<Y.Doc | null>(null);
+  const mapRef = useRef<Y.Map<unknown> | null>(null);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -29,6 +32,7 @@ export function useFormCollab(sessionId: string | null) {
     docRef.current = doc;
 
     const map = doc.getMap('form');
+    mapRef.current = map;
     const onUpdate = () => setFields({ ...map.toJSON() });
     map.observe(onUpdate);
     onUpdate();
@@ -86,9 +90,23 @@ export function useFormCollab(sessionId: string | null) {
       try { ws.close(); } catch (_) { /* ignore */ }
       wsRef.current = null;
       docRef.current = null;
+      mapRef.current = null;
       setConnected(false);
     };
   }, [sessionId]);
 
-  return { fields, connected };
+  // Stable setter: reads the live map from `mapRef`. Empty values
+  // (`null`, `""`, `[]`) delete the key so empty fields read as "—" in
+  // the UI instead of persisting as empty strings.
+  const setField = useCallback((name: string, value: unknown): void => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (value == null || value === '' || (Array.isArray(value) && value.length === 0)) {
+      if (map.has(name)) map.delete(name);
+      return;
+    }
+    map.set(name, value);
+  }, []);
+
+  return { fields, connected, setField };
 }

@@ -56,6 +56,13 @@ export default defineConfig(({ mode }) => {
           target: proxyTarget,
           changeOrigin: true,
           ws: true,
+          // `silent` suppresses http-proxy's default `console.error` on
+          // upstream WS teardown races (the "[vite] ws proxy socket
+          // error" EPIPE noise you see when switching sessions). The
+          // error is benign — the client has already closed cleanly,
+          // and vite is just writing the close-frame to an upstream
+          // socket the backend has already torn down.
+          silent: true,
         },
       },
     },
