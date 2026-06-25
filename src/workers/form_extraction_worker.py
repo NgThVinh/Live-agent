@@ -3,9 +3,11 @@
 Subscribes to `transcript.*`. For each final stitched segment:
   1. Append to the per-session `FormBuffer`.
   2. Evaluate the buffer's trigger conditions.
-  3. On trigger, call the form-extractor agent and publish a
-     `FormUpdate` to `form_update.<sid>`. Persist the released
-     segments + the update to `PersistentStore`. Clear the buffer.
+  3. On trigger, call the form-extractor agent and write the validated
+     fields to the per-session Y.Doc via `YBridge.agent_update`. With
+     a Y.Doc wired in, the broker publish path is bypassed (the bridge
+     already enqueues the `form_update` audit event). Persist the
+     released segments to `PersistentStore`. Clear the buffer.
 
 `CopilotWorker` is a separate worker subscribing to the same
 `transcript.*` topic — the copilot path is intentionally untouched.
@@ -13,19 +15,33 @@ Subscribes to `transcript.*`. For each final stitched segment:
 `SessionBridge.aclose()` calls `request_force_flush(sid)` to drain
 any pending buffer for that session before disconnecting. The
 bridge does NOT block on the resulting LLM call.
+
+Two construction modes coexist:
+
+  - **YAML-driven (preferred).** Pass `spec_resolver` (maps
+    `session_id` → `FormYamlSpec`) and `y_bridge_factory` (maps
+    `session_id` → `YBridge`). The worker builds the agent from the
+    YAML spec, validates the LLM output against the spec's JSON
+    Schema, and writes the result through the Y.Doc.
+
+  - **Legacy back-compat.** Without a `spec_resolver` the worker
+    falls back to the hard-coded `OutpatientExamExtraction` agent
+    and the `broker.publish(topic_form_update(...))` path. This keeps
+    the existing tests green until Task 8 removes the legacy module.
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from pydantic_ai import Agent
 
 # Import the module, not the symbol, so tests can monkey-patch
 # `src.agents.build_extractor_agent`.
 from src import agents as _agents_module
+from src.agents.extractor import build_extractor_agent, validate_against_output_schema
 from src.agents.form_registry import FormSpec
 from src.agents.schemas import ExtractionAgentOutput
 from src.config.scribe import GatekeeperSettings
@@ -37,6 +53,10 @@ from src.schemas.form_update import FormUpdate
 from src.schemas.transcript import TranscriptSegment
 from src.workers.base import Worker
 from src.workers.form_buffer import FormBuffer, ReleaseReason
+
+if TYPE_CHECKING:
+    from src.forms_runtime.spec import FormYamlSpec
+    from src.forms_runtime.y_bridge import YBridge
 
 
 class FormExtractionWorker(Worker):
@@ -53,6 +73,8 @@ class FormExtractionWorker(Worker):
         *,
         form_spec: FormSpec | None = None,
         build_extractor_agent: Callable[[], Any] | None = None,
+        spec_resolver: Callable[[str], "FormYamlSpec"] | None = None,
+        y_bridge_factory: Callable[[str], "YBridge"] | None = None,
     ) -> None:
         super().__init__(broker)
         self._memory = memory
@@ -62,6 +84,13 @@ class FormExtractionWorker(Worker):
         self._buffers: dict[str, FormBuffer] = {}
         self._force_flush: dict[str, asyncio.Event] = {}
         self._form_spec = form_spec
+        # YAML-driven mode. Cache built agents per session — pydantic-ai
+        # Agent construction is cheap-ish but the underlying model
+        # client should not be rebuilt on every transcript segment.
+        self._spec_resolver = spec_resolver
+        self._y_bridge_factory = y_bridge_factory
+        self._agents_by_session: dict[str, Agent[None, dict]] = {}
+        # Legacy back-compat — tests inject a stub here.
         self._build_extractor_agent = (
             build_extractor_agent
             if build_extractor_agent is not None
@@ -142,7 +171,182 @@ class FormExtractionWorker(Worker):
             ev.clear()
             self._force_flush.pop(sid, None)
 
+    # -------- YAML / legacy release paths --------
+
     async def _release(self, session_id: str, reason: ReleaseReason) -> None:
+        if self._spec_resolver is not None and self._y_bridge_factory is not None:
+            await self._release_yaml(session_id, reason)
+        else:
+            await self._release_legacy(session_id, reason)
+
+    async def _release_yaml(self, session_id: str, reason: ReleaseReason) -> None:
+        """YAML-driven path: build the agent from the resolved spec,
+        run it, validate against the spec's JSON Schema, and write the
+        result to the per-session Y.Doc via `YBridge.agent_update`.
+
+        On schema validation failure: one retry with feedback
+        appended to the prompt; on the second failure: log + skip.
+        """
+        buf = self._buffers.get(session_id)
+        if buf is None or buf.is_empty:
+            return
+        segments = buf.release()
+        text = " ".join(s.text.strip() for s in segments).strip()
+        if not text:
+            return
+
+        spec = self._spec_resolver(session_id)  # type: ignore[misc]
+        agent = self._get_yaml_agent(session_id, spec)
+
+        # One prompt; on validation failure retry once with feedback.
+        # On the second failure we skip silently — the audit log only
+        # captures segments we actually tried to extract from.
+        payload = await self._run_yaml_extraction(agent, spec, text)
+        if payload is None:
+            return
+        non_empty = {k: v for k, v in payload.items() if v not in (None, "", [])}
+        if not non_empty:
+            logger.debug("YAML extractor produced empty payload for session={}", session_id)
+            if self._persistent is not None:
+                for seg in segments:
+                    self._persistent.enqueue_transcript(seg)
+            return
+
+        # Write through the Y.Doc. The bridge enqueues its own
+        # `form_update` audit event, so we do NOT also publish to the
+        # broker (avoid duplicate FormUpdate events for one release).
+        try:
+            bridge = self._y_bridge_factory(session_id)  # type: ignore[misc]
+        except Exception as exc:  # noqa: BLE001
+            logger.exception(
+                "y_bridge_factory raised for session={}: {!r}",
+                session_id, exc,
+            )
+            return
+        bridge.agent_update(non_empty, source_text=text)
+        logger.info(
+            "Y.Doc agent_update session={} reason={} keys={}",
+            session_id, reason.value, sorted(non_empty.keys()),
+        )
+        # Persist released segments only — the bridge already enqueued
+        # the form_update line.
+        if self._persistent is not None:
+            for seg in segments:
+                self._persistent.enqueue_transcript(seg)
+        self.record_activity(
+            "form_updates_emitted",
+            last_reason=reason.value,
+            last_fields=sorted(non_empty.keys()),
+        )
+
+    async def _run_yaml_extraction(
+        self,
+        agent: Agent[None, dict],
+        spec: "FormYamlSpec",
+        text: str,
+    ) -> dict[str, Any] | None:
+        """Run the YAML agent; retry once on validation failure with
+        a feedback line. Returns the validated dict, or None if both
+        attempts failed (caller should skip + log).
+        """
+        prompt = self._build_yaml_prompt(spec, text, feedback=None)
+        try:
+            result = await agent.run(prompt)
+            payload = self._extract_payload(result)
+            if payload is not None:
+                validate_against_output_schema(spec, payload)
+                return payload
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "YAML extractor first attempt failed for spec={}: {!r}",
+                spec.type, exc,
+            )
+            # fall through to retry with feedback
+
+        # One retry with a feedback line so the model can self-correct.
+        try:
+            result = await agent.run(self._build_yaml_prompt(spec, text, feedback="retry"))
+            payload = self._extract_payload(result)
+            if payload is None:
+                logger.warning(
+                    "YAML extractor retry returned no payload for spec={}",
+                    spec.type,
+                )
+                return None
+            validate_against_output_schema(spec, payload)
+            return payload
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "YAML extractor retry failed for spec={}: {!r} — skipping release",
+                spec.type, exc,
+            )
+            return None
+
+    @staticmethod
+    def _extract_payload(result: Any) -> dict[str, Any] | None:
+        """Pull the dict payload out of a pydantic-ai `RunResult`,
+        tolerating the case where `result.output` is a BaseModel that
+        wraps a dict (the way pydantic-ai materialises `dict`
+        output_type on some providers).
+        """
+        if result is None:
+            return None
+        out = getattr(result, "output", None)
+        if out is None:
+            return None
+        if isinstance(out, dict):
+            return out
+        # Some adapters wrap a dict in a one-field pydantic model.
+        if hasattr(out, "model_dump"):
+            dumped = out.model_dump()
+            if isinstance(dumped, dict):
+                return dumped
+        # Last resort — `vars(out)` works for simple namespaces.
+        try:
+            return dict(vars(out))
+        except TypeError:
+            return None
+
+    @staticmethod
+    def _build_yaml_prompt(
+        spec: "FormYamlSpec",
+        text: str,
+        *,
+        feedback: str | None,
+    ) -> str:
+        """Build the runtime prompt for the YAML-driven extractor.
+
+        The YAML's `spec.prompt` is the agent's `system_prompt` (see
+        `build_extractor_agent`). The runtime prompt here is the user
+        message: the released text + a one-line retry hint on the
+        second attempt.
+        """
+        parts: list[str] = [f"Released text: {text!r}"]
+        if feedback:
+            parts.append(
+                "\nYour previous response did not validate against the form's "
+                "output_schema. Return ONLY a JSON object that satisfies the schema."
+            )
+        return "\n".join(parts)
+
+    def _get_yaml_agent(
+        self,
+        session_id: str,
+        spec: "FormYamlSpec",
+    ) -> Agent[None, dict]:
+        """Build (or reuse) the per-session YAML-driven agent."""
+        cached = self._agents_by_session.get(session_id)
+        if cached is not None:
+            return cached
+        agent = build_extractor_agent(spec)
+        self._agents_by_session[session_id] = agent
+        return agent
+
+    async def _release_legacy(self, session_id: str, reason: ReleaseReason) -> None:
+        """Legacy back-compat path: hard-coded outpatient_exam agent,
+        broker-publish to `form_update.<sid>`, and `PersistentStore`
+        for the audit log. Used when no YAML resolver is wired (tests).
+        """
         buf = self._buffers.get(session_id)
         if buf is None or buf.is_empty:
             return
