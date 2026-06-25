@@ -68,11 +68,71 @@ async def lifespan(app: FastAPI):
         broker = app.state.broker
     if hasattr(app.state, "persistent_store"):
         persistent = app.state.persistent_store
+
+    # Per-session Y.Doc bridge registry. Built BEFORE WorkerManager
+    # so the form-extraction worker can be wired with a factory that
+    # produces the SAME bridge the y-websocket endpoint subscribes
+    # to — otherwise worker writes land on a different Y.Doc than
+    # the one the FORM tab observes (the bug that broke live updates).
+    from src.agents.agui_event_bus import AGUIEventBus
+    from src.agents.agui_events import FormConflictEvent
+    from src.forms_runtime.conflict import ConflictDetector, ConflictInfo
+    from src.forms_runtime.persistent_adapter import PersistentStoreAdapter
+    from src.forms_runtime.y_bridge import (
+        YBridge,
+        drop_bridge,
+        get_or_create_bridge,
+    )
+
+    _y_bridge_store = PersistentStoreAdapter(persistent)
+    app.state.y_bridges: dict[str, YBridge] = {}
+    app.state.y_bridge_store = _y_bridge_store
+
+    def _make_conflict_callback(session_id: str):
+        """Capture the session_id in a closure so the bridge can
+        reach its AG-UI bus lazily (the bus may not exist yet at
+        bridge construction time)."""
+        manager_ref = app.state.worker_manager
+
+        def _on_conflict(info: ConflictInfo) -> None:
+            bus = manager_ref._buses.get(session_id)  # type: ignore[attr-defined]
+            if not isinstance(bus, AGUIEventBus):
+                return
+            bus.on_form_conflict(
+                FormConflictEvent(
+                    field=info.field,
+                    value_user=info.user_value,
+                    value_agent=info.agent_value,
+                    ts_user=info.user_ts,
+                    ts_agent=info.agent_ts,
+                )
+            )
+
+        return _on_conflict
+
+    def _get_or_create_y_bridge(sid: str) -> YBridge:
+        detector = ConflictDetector()
+        return get_or_create_bridge(
+            sid,
+            bridges=app.state.y_bridges,
+            store=_y_bridge_store,  # type: ignore[arg-type]
+            snapshot_every=settings.y_bridge.SNAPSHOT_EVERY,
+            conflict_detector=detector,
+            on_conflict=_make_conflict_callback(sid),
+        )
+
+    def _drop_y_bridge(sid: str) -> None:
+        drop_bridge(sid, bridges=app.state.y_bridges)
+
+    app.state.get_y_bridge = _get_or_create_y_bridge
+    app.state.drop_y_bridge = _drop_y_bridge
+
     manager = WorkerManager(
         broker=broker,
         memory=memory,
         form_extraction_settings=settings.form_extraction,
         persistent_store=persistent,
+        y_bridge_factory=app.state.get_y_bridge,
     )
 
     await persistent.start()
@@ -131,73 +191,6 @@ async def lifespan(app: FastAPI):
     app.state.forms_catalog = catalog
     app.state.forms_dir = forms_dir
     logger.info("Loaded {} form(s) from {}", len(catalog), forms_dir)
-
-    # Per-session Y.Doc bridge registry. Lives on `app.state` so the
-    # lifespan owns it — no module-level state. The bridge is created
-    # on demand (lazily, per session). When a bridge is constructed we
-    # also wire a per-session `ConflictDetector` whose `on_conflict`
-    # callback fans the conflict out to the matching `AGUIEventBus`
-    # via its `on_form_conflict` hook.
-    from src.agents.agui_event_bus import AGUIEventBus
-    from src.agents.agui_events import FormConflictEvent
-    from src.forms_runtime.conflict import ConflictDetector, ConflictInfo
-    from src.forms_runtime.persistent_adapter import PersistentStoreAdapter
-    from src.forms_runtime.y_bridge import (
-        YBridge,
-        drop_bridge,
-        get_or_create_bridge,
-    )
-
-    _y_bridge_store = PersistentStoreAdapter(persistent)
-    app.state.y_bridges: dict[str, YBridge] = {}
-    # Expose the adapter so the y-websocket endpoint and direct bridge
-    # callers (tests) can hand the bridge a kwargs-shaped store without
-    # each having to import PersistentStoreAdapter themselves.
-    app.state.y_bridge_store = _y_bridge_store
-
-    def _make_conflict_callback(session_id: str):
-        """Capture the session_id in a closure so the bridge can
-        reach its AG-UI bus lazily (the bus may not exist yet at
-        bridge construction time). The bus is looked up via the
-        worker manager; if it doesn't exist yet, the conflict is
-        dropped on the floor (the next `on_form_conflict` for a
-        connected client will be generated when the client
-        subscribes via replay, which re-emits state — not a stale
-        conflict)."""
-        manager = app.state.worker_manager
-
-        def _on_conflict(info: ConflictInfo) -> None:
-            bus = manager._buses.get(session_id)  # type: ignore[attr-defined]
-            if not isinstance(bus, AGUIEventBus):
-                return
-            bus.on_form_conflict(
-                FormConflictEvent(
-                    field=info.field,
-                    value_user=info.user_value,
-                    value_agent=info.agent_value,
-                    ts_user=info.user_ts,
-                    ts_agent=info.agent_ts,
-                )
-            )
-
-        return _on_conflict
-
-    def _get_or_create_y_bridge(sid: str) -> YBridge:
-        detector = ConflictDetector()
-        return get_or_create_bridge(
-            sid,
-            bridges=app.state.y_bridges,
-            store=_y_bridge_store,  # type: ignore[arg-type]
-            snapshot_every=settings.y_bridge.SNAPSHOT_EVERY,
-            conflict_detector=detector,
-            on_conflict=_make_conflict_callback(sid),
-        )
-
-    def _drop_y_bridge(sid: str) -> None:
-        drop_bridge(sid, bridges=app.state.y_bridges)
-
-    app.state.get_y_bridge = _get_or_create_y_bridge
-    app.state.drop_y_bridge = _drop_y_bridge
 
     logger.info(
         "Ready. broker={} livekit_url={}",

@@ -407,16 +407,41 @@ class FormExtractionWorker(Worker):
                 fields=fields,
                 source_text=text,
             )
+            # Write to the Y.Doc via the bridge if one is wired. The
+            # bridge handles the audit-log form_update line AND fans
+            # the delta out to live WebSocket subscribers (the path
+            # the FORM tab uses to render fields live). Without this
+            # call the broker publishes a `form_update` event that
+            # the AGUIEventBus drops silently — the audit log gets
+            # the entry but the connected UI never sees the field.
+            if self._y_bridge_factory is not None:
+                try:
+                    bridge = self._y_bridge_factory(session_id)
+                    bridge.agent_update(fields, source_text=text)
+                    logger.info(
+                        "Y.Doc agent_update session={} reason={} keys={}",
+                        session_id, reason.value, sorted(fields.keys()),
+                    )
+                except Exception:
+                    logger.exception(
+                        "y_bridge_factory raised for session={}",
+                        session_id,
+                    )
             await self.broker.publish(topic_form_update(session_id), update)
             logger.info(
                 "FormUpdate session={} reason={} keys={}",
                 session_id, reason.value, sorted(fields.keys()),
             )
-            # Persist the released segments + the form update.
+            # Persist the released segments. The form_update line
+            # itself is already written by the bridge above (when
+            # wired) — duplicating it here would double-write the
+            # JSONL. In the no-bridge path (legacy tests) we still
+            # write the form_update directly via the store.
             if self._persistent is not None:
                 for seg in segments:
                     self._persistent.enqueue_transcript(seg)
-                self._persistent.enqueue_form_update(update)
+                if self._y_bridge_factory is None:
+                    self._persistent.enqueue_form_update(update)
             self.record_activity(
                 "form_updates_emitted",
                 last_reason=reason.value,

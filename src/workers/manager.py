@@ -26,8 +26,11 @@ from src.workers.form_extraction_worker import FormExtractionWorker
 from src.workers.summarization_worker import SummarizationWorker
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from src.agents.agui_event_bus import AGUIEventBus
     from src.agents.form_registry import FormSpec
+    from src.forms_runtime.y_bridge import YBridge
 
 
 class WorkerManager:
@@ -39,11 +42,19 @@ class WorkerManager:
         memory: MemoryStore,
         form_extraction_settings: FormExtractionSettings,
         persistent_store: PersistentStore,
+        y_bridge_factory: "Callable[[str], YBridge] | None" = None,
     ) -> None:
         self.broker = broker
         self.memory = memory
         self.form_extraction_settings = form_extraction_settings
         self.persistent_store = persistent_store
+        # Optional YBridge factory. When set, the form-extraction
+        # worker writes releases through the bridge (which handles
+        # audit log + live WS fan-out) instead of relying on the
+        # `form_update` broker topic — the AGUI bus drops that topic
+        # silently, so without this wire-up the live FORM tab never
+        # updates.
+        self._y_bridge_factory = y_bridge_factory
         self._global_workers: list[Worker] = []
         self._started = False
         self.form_extraction: FormExtractionWorker | None = None
@@ -69,6 +80,7 @@ class WorkerManager:
             memory=self.memory,
             settings=self.form_extraction_settings,
             persistent_store=self.persistent_store,
+            y_bridge_factory=self._y_bridge_factory,
         )
 
         for w in (
