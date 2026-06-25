@@ -1,12 +1,12 @@
 """Tiny session metadata store.
 
 Each session has a single JSON file at `<dir>/<sid>.json` containing
-the immutable metadata (form_type, created_at). The audit log lives
-separately under `<persistent_dir>/<YYYY-MM-DD>/<sid>.jsonl`.
+the mutable metadata (form_type, created_at, name). The audit log
+lives separately under `<persistent_dir>/<YYYY-MM-DD>/<sid>.jsonl`.
 
 This file is read once when the SSE handler constructs its AppState
 template (and by `FormExtractionWorker` to pick the right agent) and
-written once on session mint.
+written on session mint and on PATCH /sessions/{sid} (name update).
 """
 
 from __future__ import annotations
@@ -19,11 +19,12 @@ from pydantic import BaseModel, Field
 
 
 class SessionConfig(BaseModel):
-    """Immutable metadata for one session."""
+    """Metadata for one session. `name` is mutable via PATCH."""
 
     session_id: str
     form_type: str = "form.outpatient_exam"
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    name: str | None = Field(default=None, max_length=200)
 
 
 def save_session_config(dir: Path, config: SessionConfig) -> Path:
@@ -42,3 +43,28 @@ def load_session_config(dir: Path, session_id: str) -> SessionConfig | None:
     if not p.exists():
         return None
     return SessionConfig.model_validate_json(p.read_text(encoding="utf-8"))
+
+
+def delete_session_config(dir: Path, session_id: str) -> bool:
+    """Delete the config file for a session. Returns True if removed.
+
+    Idempotent: returns False when no such config exists.
+    """
+    p = dir / f"{session_id}.json"
+    if not p.exists():
+        return False
+    p.unlink()
+    return True
+
+
+def normalize_session_name(value: str | None) -> str | None:
+    """Trim whitespace and treat empty/whitespace-only as `None`.
+
+    The same rule applies to both mint and update paths so that
+    `PATCH /sessions/{sid} {"name": "   "}` reliably clears the label
+    instead of storing a blank string.
+    """
+    if value is None:
+        return None
+    trimmed = value.strip()
+    return trimmed if trimmed else None
