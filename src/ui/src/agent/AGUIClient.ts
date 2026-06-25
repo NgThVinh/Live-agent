@@ -70,10 +70,18 @@ export class AGUIClient {
   private handleEvent(event: AGUIEvent): void {
     if (event.type === 'STATE_SNAPSHOT') {
       const snap = event as StateSnapshotEvent;
-      this.state.reconcile(snap.snapshot);
+      // Build a fresh AppState for this snapshot so React's setState
+      // sees a new reference and re-renders. Spreading the existing
+      // instance into a plain object would drop the prototype methods
+      // (getForm, getInsights) and crash the listener.
+      const next = new AppState();
+      next.reconcile(snap.snapshot);
+      this.state = next;
       if (typeof snap.snapshot?.last_event_offset === 'string') {
         this.lastEventOffset = snap.snapshot.last_event_offset;
       }
+      for (const cb of this.listeners) cb(event, next);
+      return;
     }
     for (const cb of this.listeners) cb(event, this.state);
   }

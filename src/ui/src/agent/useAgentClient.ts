@@ -13,7 +13,7 @@ export function useAgentClient(sessionId: string, baseUrl: string) {
     const client = new AGUIClient(sessionId, baseUrl);
     clientRef.current = client;
     const off = client.on((_event, s) => {
-      setState({ ...s, components: [...s.components] } as AppState);
+      setState(s);
     });
     return () => {
       off();
