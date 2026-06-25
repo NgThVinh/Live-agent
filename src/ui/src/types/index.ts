@@ -12,7 +12,8 @@ export type EventType =
   | 'context'
   | 'crash'
   | 'audio'
-  | 'egress';
+  | 'egress'
+  | 'conflict';
 
 export interface TraceEvent {
   id: string;
