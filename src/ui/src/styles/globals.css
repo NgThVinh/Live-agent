@@ -2061,6 +2061,143 @@ input, select { font: inherit; color: inherit; background: none; border: none; o
 .emr-recent-row .status.stopped  { color: var(--text-mute); }
 .emr-recent-row .status.idle     { color: var(--text-mute); }
 
+/* ──────────────────────────────────────────────────────────────
+   Sessions dropdown — sits in the CommandBar next to the session
+   input. Mirrors the .rec-btn / .rec-menu pattern but is wider so
+   the row metadata has room to breathe.
+   ────────────────────────────────────────────────────────────── */
+.cb-sessions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  position: relative;
+}
+.sessions-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border-2);
+  border-radius: 3px;
+  transition: all 150ms ease;
+  position: relative;
+}
+.sessions-btn:hover { border-color: rgba(20,16,8,0.40); background: var(--surface-2); }
+.sessions-btn.active {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 1px var(--blue);
+}
+.sessions-btn .dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--blue);
+  box-shadow: 0 0 8px rgba(21,101,192,0.5);
+}
+.sessions-btn .label { font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; font-weight: 500; }
+.sessions-btn .caret { color: var(--text-dim); font-size: 10px; margin-left: 2px; transition: transform 150ms ease; }
+.sessions-btn[aria-expanded="true"] .caret { transform: rotate(180deg); color: var(--text); }
+
+.sessions-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  background: var(--surface-2);
+  border: 1px solid var(--border-2);
+  min-width: 340px;
+  max-width: 420px;
+  max-height: 60vh;
+  overflow-y: auto;
+  z-index: 200;
+  display: none;
+  box-shadow: 0 12px 32px rgba(20,16,8,0.20);
+  border-radius: 3px;
+}
+.sessions-menu.open { display: block; }
+.sessions-menu .divider-row { height: 1px; background: var(--border); }
+
+.sessions-menu .sessions-mint {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  transition: background 100ms ease;
+}
+.sessions-menu .sessions-mint:hover { background: var(--surface-3); }
+.sessions-menu .sessions-mint .item-title { font-size: 12px; color: var(--blue); font-weight: 600; }
+.sessions-menu .sessions-mint .item-sub   { font-size: 9px; color: var(--text-dim); letter-spacing: 0.08em; text-transform: uppercase; margin-top: 2px; }
+.sessions-menu .sessions-mint .kbd { font-size: 10px; color: var(--text-dim); }
+
+.sessions-empty {
+  padding: 14px;
+  font-size: 11px;
+  color: var(--text-dim);
+  letter-spacing: 0.04em;
+}
+
+.sessions-row {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  transition: background 100ms ease;
+}
+.sessions-row:last-child { border-bottom: none; }
+.sessions-row:hover { background: var(--surface-3); }
+.sessions-row.active {
+  background: rgba(21,101,192,0.06);
+  box-shadow: inset 3px 0 0 var(--blue);
+}
+.sessions-row .item-left {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.sessions-row .row-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sessions-row .sid {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+}
+.sessions-row .status {
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 1px 6px;
+  border-radius: 2px;
+  border: 1px solid var(--border-2);
+  color: var(--text-mute);
+}
+.sessions-row .status.status-live { color: var(--green); border-color: rgba(26,135,84,0.35); background: rgba(26,135,84,0.06); }
+.sessions-row .status.status-closed { color: var(--text-dim); }
+.sessions-row .row-sub {
+  font-size: 10px;
+  color: var(--text-mute);
+  letter-spacing: 0.04em;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sessions-row .row-sub .dot-sep { color: var(--text-dim); }
+.sessions-row .ts {
+  font-size: 10px;
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+
 /* Reduced-motion override */
 @media (prefers-reduced-motion: reduce) {
   .emr-pulse-dot,

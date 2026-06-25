@@ -48,6 +48,15 @@ export interface FileUiState {
   chunks: number;
 }
 
+export interface SessionSummary {
+  session_id: string;
+  form_type: string;
+  status: string;
+  created_at: string;
+  last_event_at?: string | null;
+  event_count?: number;
+}
+
 export interface TelemetryState {
   // Configuration
   sessionId: string;
@@ -63,6 +72,10 @@ export interface TelemetryState {
   // Recording
   recMode: RecMode;
   recActive: boolean;
+
+  // Sessions list (for the CommandBar dropdown + auto-populated on mount).
+  sessions: SessionSummary[];
+  sessionsLoading: boolean;
 
   // Live data
   status: ServiceStatus | null;
@@ -121,6 +134,8 @@ let _state: TelemetryState = {
   modal: null,
   recMode: null,
   recActive: false,
+  sessions: [],
+  sessionsLoading: false,
   status: null,
   transcript: [],
   insights: [],
@@ -196,6 +211,32 @@ export function setTraceCollapsed(v: boolean) {
 
 export function setRecMode(mode: RecMode) {
   setState({ recMode: mode, recActive: mode != null });
+}
+
+export function setSessions(list: SessionSummary[]) {
+  setState({ sessions: list });
+}
+
+export function setSessionsLoading(loading: boolean) {
+  setState({ sessionsLoading: loading });
+}
+
+/**
+ * Clear the per-session live data (transcript, insights, form, memory,
+ * trace events, STT buffer). Called when switching sessions so the old
+ * session's data doesn't bleed into the new one before the history
+ * replay lands.
+ */
+export function clearSessionData() {
+  setState({
+    transcript: [],
+    insights: [],
+    form: {},
+    memory: { short_term: [], mid_term: [], long_term: [] },
+    events: [],
+    timelineEvents: [],
+    sttBuffer: null,
+  });
 }
 
 export function setStatus(status: ServiceStatus) {

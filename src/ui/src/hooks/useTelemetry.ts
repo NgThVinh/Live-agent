@@ -5,15 +5,21 @@
 import { useEffect } from 'react';
 import {
   getState,
+  setSessionId,
   setStatus,
   setWsOpen,
   pushTranscript,
   pushInsight,
   updateForm,
   setSttBuffer,
+  setMemory,
+  setSessions,
+  setSessionsLoading,
+  clearSessionData,
   logEvent,
   pushThroughput,
   bumpInspectorTick,
+  showToast,
 } from './useTelemetryStore';
 import { speakerColor, esc } from '../utils/format';
 import type { ServiceStatus } from '../types';
@@ -128,6 +134,8 @@ export function useTelemetry() {
     _pollId = setInterval(pollStatus, 1000);
     connectWS();
     logEvent({ type: 'egress', stage: 'eg', msg: 'telemetry lab · session ' + getState().sessionId });
+    // Populate the sessions dropdown lazily — fire-and-forget.
+    void refreshSessionsList();
 
     // Inspector auto-refresh: STT buffer every 500ms while STT is selected
     _inspectorId = setInterval(() => {
@@ -149,3 +157,129 @@ export function reconnectWS() {
 }
 
 export { connectWS };
+
+// ──────────────────────────────────────────────────────────────
+// Session loading
+// ──────────────────────────────────────────────────────────────
+
+/** Fetch the list of sessions known to the backend and store it. */
+export async function refreshSessionsList() {
+  setSessionsLoading(true);
+  try {
+    const r = await fetch('/api/v1/sessions');
+    if (!r.ok) return;
+    const data = await r.json();
+    setSessions(data.sessions || []);
+  } catch {
+    /* network error — leave the previous list in place */
+  } finally {
+    setSessionsLoading(false);
+  }
+}
+
+/** Mint a new session via POST /api/v1/sessions. Returns the new id. */
+export async function mintSession(): Promise<string | null> {
+  try {
+    const r = await fetch('/api/v1/sessions', { method: 'POST' });
+    if (!r.ok) return null;
+    const data = await r.json();
+    await refreshSessionsList();
+    return data.session_id ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Switch the dashboard to a different session:
+ *  1. Clear the in-memory live data (transcript/insights/form/events).
+ *  2. Update the store's `sessionId`.
+ *  3. Reconnect the WebSocket so the egress subscribes to the new session.
+ *  4. Replay the JSONL history (transcripts, form_updates, summaries,
+ *     session_close) so the panels reflect what already happened.
+ *  5. Pull memory (short/mid/long term).
+ *  6. Refresh the sessions list.
+ *
+ * Errors are non-fatal — the dashboard keeps working with whatever made
+ * it through.
+ */
+export async function loadSession(sid: string) {
+  if (!sid) return;
+  // Short-circuit when the target session is already active — avoids
+  // a needless clear/replay/WS-reconnect flicker. Callers that want
+  // a force-reload can poke the store directly.
+  if (sid === getState().sessionId) return;
+  setSessionId(sid);
+  clearSessionData();
+  connectWS();
+  logEvent({ type: 'egress', stage: 'eg', msg: 'loading session · ' + sid });
+
+  await Promise.all([
+    replayHistory(sid).catch((e) => logEvent({
+      type: 'crash', stage: 'eg', msg: 'history replay failed: ' + (e?.message || e),
+    })),
+    refreshMemory(sid).catch(() => { /* ignore — memory endpoint is optional */ }),
+  ]);
+  await refreshSessionsList();
+}
+
+async function replayHistory(sid: string) {
+  const r = await fetch(`/api/v1/sessions/${encodeURIComponent(sid)}/history`);
+  if (!r.ok || !r.body) return;
+  const reader = r.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let idx: number;
+    while ((idx = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (!line) continue;
+      try {
+        applyHistoryEvent(JSON.parse(line));
+      } catch {
+        /* malformed line — skip */
+      }
+    }
+  }
+}
+
+function applyHistoryEvent(ev: any) {
+  if (!ev || typeof ev !== 'object') return;
+  if (ev.kind === 'transcript' && ev.segment) {
+    pushTranscript(ev.segment);
+  } else if (ev.kind === 'form_update' && ev.form_update?.fields) {
+    updateForm(ev.form_update.fields);
+  } else if (ev.kind === 'summary' && ev.summary) {
+    logEvent({
+      type: 'summary',
+      stage: 'sm',
+      msg: ev.summary.headline || 'summary',
+      payload: ev.summary,
+    });
+  } else if (ev.kind === 'session_close') {
+    logEvent({
+      type: 'egress',
+      stage: 'eg',
+      msg: 'session closed · ' + (ev.transcript_count ?? 0) + ' transcripts',
+      payload: ev,
+    });
+  }
+}
+
+async function refreshMemory(sid: string) {
+  const r = await fetch(`/api/v1/sessions/${encodeURIComponent(sid)}/memory`);
+  if (!r.ok) return;
+  const data = await r.json();
+  setMemory({
+    short_term: data.short_term || [],
+    mid_term: data.mid_term || [],
+    long_term: data.long_term || [],
+  });
+}
+
+/** Toast helper re-export so callers don't have to reach into the store. */
+export { showToast };
