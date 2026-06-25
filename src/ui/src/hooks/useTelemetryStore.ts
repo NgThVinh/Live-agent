@@ -13,7 +13,7 @@ import type {
   EventType,
   MemorySnapshot,
 } from '../types';
-import type { FormSummary, FormDetail, SessionSummary } from '../types/forms';
+import type { FormSummary, FormDetail, SessionSummary, FormConflictEvent } from '../types/forms';
 import { shortId } from '../utils/format';
 
 export interface IngressLogEntry {
@@ -57,7 +57,7 @@ export interface TelemetryState {
   // UI
   traceCollapsed: boolean;
   selectedStage: string;
-  activeTab: 'live' | 'timeline' | 'memory' | 'form';
+  activeTab: 'live' | 'timeline' | 'memory' | 'form' | 'conflicts';
   filter: string;
   modal: { event: TraceEvent } | null;
 
@@ -108,6 +108,9 @@ export interface TelemetryState {
   // WebSocket
   wsOpen: boolean;
 
+  // Form conflicts surfaced by the AG-UI SSE stream.
+  formConflicts: FormConflictEvent[];
+
   // Inspector auto-refresh
   inspectorTick: number;
 
@@ -153,6 +156,7 @@ let _state: TelemetryState = {
   timelineEvents: [],
   timelineZoom: 300,
   wsOpen: false,
+  formConflicts: [],
   inspectorTick: 0,
   toast: null,
 };
@@ -250,6 +254,7 @@ export function clearSessionData() {
     timelineEvents: [],
     sttBuffer: null,
     formDetail: null,
+    formConflicts: [],
   });
 }
 
@@ -337,6 +342,13 @@ export function pushIngressLog(entry: Omit<IngressLogEntry, 't'>) {
     const next = [...s.ingressLog, { ...entry, t: Date.now() }];
     if (next.length > MAX_INGRESS) next.shift();
     return { ingressLog: next };
+  });
+}
+
+export function pushFormConflict(ev: FormConflictEvent) {
+  setState((s) => {
+    const next = [ev, ...s.formConflicts].slice(0, 50);
+    return { formConflicts: next };
   });
 }
 

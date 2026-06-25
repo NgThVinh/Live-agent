@@ -21,7 +21,9 @@ import {
   pushThroughput,
   bumpInspectorTick,
   showToast,
+  useStore as useStoreS,
 } from './useTelemetryStore';
+import { useAguiSse } from './useAguiSse';
 import { speakerColor, esc } from '../utils/format';
 import type { ServiceStatus } from '../types';
 
@@ -329,3 +331,10 @@ async function refreshMemory(sid: string) {
 
 /** Toast helper re-export so callers don't have to reach into the store. */
 export { showToast };
+
+/** Wire AG-UI SSE + Y.Doc subscriptions to follow the active session.
+ * Called from App.tsx so it tracks `sessionId` changes. */
+export function useAguiFollow() {
+  const sessionId = useStoreS((s) => s.sessionId);
+  useAguiSse(sessionId);
+}

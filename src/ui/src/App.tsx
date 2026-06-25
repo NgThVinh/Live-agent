@@ -16,7 +16,7 @@ import {
   showToast,
   getState,
 } from './hooks/useTelemetryStore';
-import { useTelemetry } from './hooks/useTelemetry';
+import { useTelemetry, useAguiFollow } from './hooks/useTelemetry';
 import {
   useAudio,
   startFilePlayback,
@@ -33,6 +33,7 @@ interface Props {
 function App(props: Props) {
   const traceCollapsed = useStore((s) => s.traceCollapsed);
   useTelemetry();
+  useAguiFollow();
   useAudio();
   // baseUrl is part of the component contract; downstream consumers
   // (e.g. the AG-UI session hook) consume it via props. Keeping a

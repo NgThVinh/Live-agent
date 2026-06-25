@@ -5,6 +5,7 @@ import { LivePane } from './LivePane';
 import { TimelinePane } from './TimelinePane';
 import { MemoryPane } from './MemoryPane';
 import { FormPane } from './FormPane';
+import { ConflictPane } from './ConflictPane';
 import { useStore } from '../hooks/useTelemetryStore';
 
 export function MainStage() {
@@ -19,6 +20,7 @@ export function MainStage() {
         {activeTab === 'timeline' && <TimelinePane />}
         {activeTab === 'memory' && <MemoryPane />}
         {activeTab === 'form' && <FormPane sessionId={sessionId} />}
+        {activeTab === 'conflicts' && <ConflictPane />}
       </div>
     </main>
   );
