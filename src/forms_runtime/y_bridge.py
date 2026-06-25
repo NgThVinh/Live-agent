@@ -9,16 +9,21 @@ observer that:
      `Y.encode_state_as_update(...)` and writes a `form_y_snapshot`.
   3. (Caller wires) AG-UI bus + y-websocket relay fan-out.
 
-Conflict detection is a separate observer on the same Y.Doc, see
-`conflict.ConflictDetector`.
+Conflict detection is wired directly on the bridge: every field
+written by either author is recorded with a `ConflictDetector`, and
+any resulting `ConflictInfo` is forwarded to an `on_conflict`
+callback. The bus-side hook (`AGUIEventBus.on_form_conflict`) is
+wired by the lifespan.
 """
 
 from __future__ import annotations
 
 import base64
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
 from pycrdt import Doc, Map
+
+from src.forms_runtime.conflict import ConflictDetector, ConflictInfo
 
 
 class _StoreProto(Protocol):
@@ -27,8 +32,19 @@ class _StoreProto(Protocol):
     def enqueue_y_snapshot(self, *, session_id: str, snapshot_b64: str, events_since: int) -> None: ...
 
 
+ConflictCallback = Callable[[ConflictInfo], None]
+
+
 class YBridge:
-    def __init__(self, *, session_id: str, store: _StoreProto, snapshot_every: int = 25) -> None:
+    def __init__(
+        self,
+        *,
+        session_id: str,
+        store: _StoreProto,
+        snapshot_every: int = 25,
+        conflict_detector: ConflictDetector | None = None,
+        on_conflict: ConflictCallback | None = None,
+    ) -> None:
         self.session_id = session_id
         self._store = store
         self._snapshot_every = snapshot_every
@@ -36,6 +52,12 @@ class YBridge:
         self._doc = Doc()
         self._form: Map = self._doc.get("form", type=Map)
         self._snapshot_b64: str = ""
+        # Conflict detection is OPTIONAL: tests and direct bridge
+        # construction pass neither `conflict_detector` nor
+        # `on_conflict`. The lifespan wires both when constructing the
+        # production bridge so conflicts surface as AG-UI events.
+        self._conflict_detector = conflict_detector
+        self._on_conflict = on_conflict
 
     # --- reads ---
 
@@ -48,6 +70,20 @@ class YBridge:
     def _state_b64(self) -> str:
         """Encode the full document state as base64 (restorable)."""
         return base64.b64encode(bytes(self._doc.get_update())).decode("ascii")
+
+    def _record_conflicts(self, fields: dict[str, Any], *, author: str) -> None:
+        """For each field written, ask the detector if this is a
+        cross-author divergent write. If so, fire `on_conflict`.
+
+        No-op when the bridge was constructed without a detector /
+        callback — tests and ad-hoc callers don't need this surface.
+        """
+        if self._conflict_detector is None or self._on_conflict is None:
+            return
+        for field, value in fields.items():
+            info = self._conflict_detector.record(field, value, author=author)  # type: ignore[arg-type]
+            if info is not None:
+                self._on_conflict(info)
 
     def agent_update(self, fields: dict[str, Any], source_text: str = "") -> None:
         """Apply a dict of fields written by the agent. One Y.Doc transaction
@@ -64,6 +100,10 @@ class YBridge:
             source_text=source_text,
             y_update_b64=self._state_b64(),
         )
+        # Conflict check happens AFTER the JSONL write so the audit
+        # log is always authoritative, even when the conflict callback
+        # is wired to a slow subscriber.
+        self._record_conflicts(clean, author="agent")
         self._maybe_snapshot()
 
     def user_edit(self, fields: dict[str, Any]) -> None:
@@ -79,6 +119,7 @@ class YBridge:
             fields=clean,
             y_update_b64=self._state_b64(),
         )
+        self._record_conflicts(clean, author="user")
         self._maybe_snapshot()
 
     # --- snapshots ---
@@ -116,22 +157,44 @@ class YBridge:
             self.snapshot_now()
 
 
-# --- registry on app.state ---
-
-_bridges: dict[str, YBridge] = {}
+# --- per-app registry helpers ---
+#
+# The bridge registry lives on `app.state.y_bridges` (a plain dict),
+# NOT on a module-level global. The lifespan creates the dict,
+# constructs adapters/detectors there, and tears them down on
+# shutdown. This keeps the bridge lifecycle scoped to a single
+# FastAPI app instance — important for tests that spin up multiple
+# apps in one process.
 
 
 def get_or_create_bridge(
-    session_id: str, *, store: _StoreProto, snapshot_every: int = 25
-) -> YBridge:
-    """Get or create the per-session YBridge. Stored in a process-wide
-    dict on `app.state.y_bridges` (wired in app.py lifespan)."""
-    if session_id not in _bridges:
-        _bridges[session_id] = YBridge(
-            session_id=session_id, store=store, snapshot_every=snapshot_every,
+    session_id: str,
+    *,
+    bridges: dict[str, "YBridge"],
+    store: _StoreProto,
+    snapshot_every: int = 25,
+    conflict_detector: ConflictDetector | None = None,
+    on_conflict: ConflictCallback | None = None,
+) -> "YBridge":
+    """Get or create the per-session YBridge in the given registry dict.
+
+    Pass the dict that lives on `app.state.y_bridges`. Direct callers
+    (tests, the y-websocket endpoint in Task 7) can pass their own
+    dict; this keeps the registry honest about ownership.
+    """
+    bridge = bridges.get(session_id)
+    if bridge is None:
+        bridge = YBridge(
+            session_id=session_id,
+            store=store,
+            snapshot_every=snapshot_every,
+            conflict_detector=conflict_detector,
+            on_conflict=on_conflict,
         )
-    return _bridges[session_id]
+        bridges[session_id] = bridge
+    return bridge
 
 
-def drop_bridge(session_id: str) -> None:
-    _bridges.pop(session_id, None)
+def drop_bridge(session_id: str, *, bridges: dict[str, "YBridge"]) -> None:
+    """Remove a bridge from the given registry. Idempotent."""
+    bridges.pop(session_id, None)

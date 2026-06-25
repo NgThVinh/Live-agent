@@ -131,72 +131,68 @@ async def lifespan(app: FastAPI):
     app.state.forms_dir = forms_dir
     logger.info("Loaded {} form(s) from {}", len(catalog), forms_dir)
 
-    # Per-session Y.Doc bridge registry. The bridge is created on
-    # demand (lazily, per session) and lives for the lifetime of the
-    # process. We hand the bridge a tiny adapter over the real
-    # JSONLStore so the bridge's kwargs-style enqueue calls map to
-    # the store's FormUpdate-shaped API.
+    # Per-session Y.Doc bridge registry. Lives on `app.state` so the
+    # lifespan owns it — no module-level state. The bridge is created
+    # on demand (lazily, per session). When a bridge is constructed we
+    # also wire a per-session `ConflictDetector` whose `on_conflict`
+    # callback fans the conflict out to the matching `AGUIEventBus`
+    # via its `on_form_conflict` hook.
+    from src.agents.agui_event_bus import AGUIEventBus
+    from src.agents.agui_events import FormConflictEvent
+    from src.forms_runtime.conflict import ConflictDetector, ConflictInfo
+    from src.forms_runtime.persistent_adapter import PersistentStoreAdapter
     from src.forms_runtime.y_bridge import (
         YBridge,
         drop_bridge,
         get_or_create_bridge,
     )
 
-    class _PersistentStoreAdapter:
-        """Adapts the real `PersistentStore` (FormUpdate-shaped
-        enqueue) to the kwargs-shaped protocol `YBridge` expects."""
-
-        def __init__(self, store: object) -> None:
-            self._store = store
-
-        def enqueue_form_update(
-            self,
-            *,
-            session_id: str,
-            fields: dict,
-            source_text: str,
-            y_update_b64: str | None = None,
-        ) -> None:
-            from src.schemas.form_update import FormUpdate
-
-            update = FormUpdate(
-                session_id=session_id,
-                fields=fields,
-                source_text=source_text,
-                y_update_b64=y_update_b64,
-            )
-            self._store.enqueue_form_update(update)  # type: ignore[attr-defined]
-
-        def enqueue_user_edit(
-            self,
-            *,
-            session_id: str,
-            fields: dict,
-            y_update_b64: str | None = None,
-        ) -> None:
-            self._store.enqueue_user_edit(  # type: ignore[attr-defined]
-                session_id=session_id, fields=fields, y_update_b64=y_update_b64,
-            )
-
-        def enqueue_y_snapshot(
-            self,
-            *,
-            session_id: str,
-            snapshot_b64: str,
-            events_since: int,
-        ) -> None:
-            self._store.enqueue_y_snapshot(  # type: ignore[attr-defined]
-                session_id=session_id, snapshot_b64=snapshot_b64, events_since=events_since,
-            )
-
-    _y_bridge_store = _PersistentStoreAdapter(persistent)
+    _y_bridge_store = PersistentStoreAdapter(persistent)
     app.state.y_bridges: dict[str, YBridge] = {}
-    app.state.get_y_bridge = lambda sid: get_or_create_bridge(
-        sid,
-        store=_y_bridge_store,  # type: ignore[arg-type]
-        snapshot_every=settings.y_bridge.SNAPSHOT_EVERY,
-    )
-    app.state.drop_y_bridge = drop_bridge
+
+    def _make_conflict_callback(session_id: str):
+        """Capture the session_id in a closure so the bridge can
+        reach its AG-UI bus lazily (the bus may not exist yet at
+        bridge construction time). The bus is looked up via the
+        worker manager; if it doesn't exist yet, the conflict is
+        dropped on the floor (the next `on_form_conflict` for a
+        connected client will be generated when the client
+        subscribes via replay, which re-emits state — not a stale
+        conflict)."""
+        manager = app.state.worker_manager
+
+        def _on_conflict(info: ConflictInfo) -> None:
+            bus = manager._buses.get(session_id)  # type: ignore[attr-defined]
+            if not isinstance(bus, AGUIEventBus):
+                return
+            bus.on_form_conflict(
+                FormConflictEvent(
+                    field=info.field,
+                    value_user=info.user_value,
+                    value_agent=info.agent_value,
+                    ts_user=info.user_ts,
+                    ts_agent=info.agent_ts,
+                )
+            )
+
+        return _on_conflict
+
+    def _get_or_create_y_bridge(sid: str) -> YBridge:
+        detector = ConflictDetector()
+        return get_or_create_bridge(
+            sid,
+            bridges=app.state.y_bridges,
+            store=_y_bridge_store,  # type: ignore[arg-type]
+            snapshot_every=settings.y_bridge.SNAPSHOT_EVERY,
+            conflict_detector=detector,
+            on_conflict=_make_conflict_callback(sid),
+        )
+
+    def _drop_y_bridge(sid: str) -> None:
+        drop_bridge(sid, bridges=app.state.y_bridges)
+
+    app.state.get_y_bridge = _get_or_create_y_bridge
+    app.state.drop_y_bridge = _drop_y_bridge
 
     logger.info(
         "Ready. broker={} livekit_url={}",
@@ -212,6 +208,10 @@ async def lifespan(app: FastAPI):
         worker_manager = app.state.worker_manager
         for sid in list(worker_manager._buses):  # type: ignore[attr-defined]
             await worker_manager.shutdown_bus(sid)
+        # Drop any Y-bridges we created — they hold Y.Doc state in
+        # memory and would otherwise leak across process restarts.
+        for sid in list(getattr(app.state, "y_bridges", {})):
+            drop_bridge(sid, bridges=app.state.y_bridges)
         await manager.stop()
         await persistent.stop()
         await http_session.close()

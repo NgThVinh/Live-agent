@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from src.forms_runtime.conflict import ConflictDetector, ConflictInfo
 from src.forms_runtime.y_bridge import YBridge
 
 
@@ -81,3 +82,53 @@ def test_bridge_cold_start_from_snapshot() -> None:
     bridge_b = YBridge(session_id="s1", store=_StubStore(), snapshot_every=100)
     bridge_b.restore_from_snapshot(snapshot_b64)
     assert bridge_b.y_to_json() == {"cc": "headache", "dx": "tension HA"}
+
+
+def test_bridge_fires_on_conflict_when_user_overwrites_agent() -> None:
+    """Production wiring: a real `ConflictDetector` + `on_conflict`
+    callback attached to the bridge must surface divergent
+    user-overwrites-agent writes as a `ConflictInfo`.
+
+    The agent writes a field, the user overwrites it with a different
+    value, and the bridge forwards the resulting conflict to the
+    callback. This is the exact code path the lifespan uses to push
+    `FormConflictEvent`s onto the AG-UI bus.
+    """
+    store = _StubStore()
+    detector = ConflictDetector()
+    captured: list[ConflictInfo] = []
+    bridge = YBridge(
+        session_id="s1",
+        store=store,
+        snapshot_every=100,
+        conflict_detector=detector,
+        on_conflict=captured.append,
+    )
+
+    # Step 1: agent writes the field.
+    bridge.agent_update({"chief_complaint": "headache"})
+    assert captured == []  # No conflict yet — first write.
+
+    # Step 2: user overwrites with a different value.
+    bridge.user_edit({"chief_complaint": "chest pain"})
+
+    # Exactly one conflict surfaced.
+    assert len(captured) == 1
+    info = captured[0]
+    assert isinstance(info, ConflictInfo)
+    assert info.field == "chief_complaint"
+    assert info.agent_value == "headache"
+    assert info.user_value == "chest pain"
+    # Timestamps are monotonic floats; we don't assert equality.
+    assert info.agent_ts > 0
+    assert info.user_ts >= info.agent_ts
+
+
+def test_bridge_no_conflict_callback_is_silent() -> None:
+    """Constructing a bridge without a callback must not raise —
+    writes succeed, no callbacks are invoked."""
+    store = _StubStore()
+    bridge = YBridge(session_id="s1", store=store, snapshot_every=100)
+    bridge.agent_update({"cc": "headache"})
+    bridge.user_edit({"cc": "chest pain"})  # divergent but no detector
+    assert bridge.y_to_json() == {"cc": "chest pain"}
