@@ -48,6 +48,8 @@ def test_persistent_store_is_a_protocol() -> None:
         def enqueue_transcript(self, seg): ...  # type: ignore[no-untyped-def]
         def enqueue_summary(self, s): ...  # type: ignore[no-untyped-def]
         def enqueue_form_update(self, u): ...  # type: ignore[no-untyped-def]
+        def enqueue_user_edit(self, *, sid: str, fields: dict, y_update_b64: str | None = None) -> None: ...  # type: ignore[no-untyped-def]
+        def enqueue_y_snapshot(self, *, sid: str, snapshot_b64: str, events_since: int = 0) -> None: ...  # type: ignore[no-untyped-def]
         def enqueue_session_close(self, sid: str, **kw: int) -> None: ...
         def read_session(self, sid: str) -> AsyncIterator[PersistentEvent]: ...
         def read_session_with_offsets(

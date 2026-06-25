@@ -25,3 +25,8 @@ class FormUpdate(BaseModel):
     )
     source_text: str = Field("", description="The transcript snippet that produced this update")
     produced_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    # base64 of the Y.Doc delta this update produced. Optional for
+    # back-compat with events emitted before ypy landed; cold-start
+    # replay rebuilds the Y.Doc by applying each event's `fields`
+    # in order when the delta is missing.
+    y_update_b64: str | None = None

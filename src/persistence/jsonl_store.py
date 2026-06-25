@@ -23,6 +23,7 @@ import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from src.logger import logger
 from src.memory.models import MidTermSummary
@@ -90,6 +91,39 @@ class JSONLStore(PersistentStore):
 
     def enqueue_form_update(self, update: FormUpdate) -> None:
         self._enqueue(PersistentEvent(kind="form_update", session_id=update.session_id, form_update=update))
+
+    def enqueue_user_edit(
+        self,
+        *,
+        session_id: str,
+        fields: dict[str, Any],
+        y_update_b64: str | None = None,
+    ) -> None:
+        from src.schemas.form_user_edit import FormUserEdit, FormUserEditEvent
+
+        self._enqueue(PersistentEvent(
+            kind="form_user_edit",
+            session_id=session_id,
+            form_user_edit=FormUserEditEvent(
+                session_id=session_id,
+                form_user_edit=FormUserEdit(fields=dict(fields)),
+            ),
+            y_update_b64=y_update_b64,
+        ))
+
+    def enqueue_y_snapshot(
+        self,
+        *,
+        session_id: str,
+        snapshot_b64: str,
+        events_since: int = 0,
+    ) -> None:
+        self._enqueue(PersistentEvent(
+            kind="form_y_snapshot",
+            session_id=session_id,
+            y_snapshot_b64=snapshot_b64,
+            events_since_last_snapshot=events_since,
+        ))
 
     def enqueue_session_close(
         self,
