@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -133,6 +134,19 @@ def create_app(
         version=settings.app.VERSION,
         debug=settings.app.DEBUG,
         lifespan=lifespan,
+    )
+    # CORS — wide open in dev so the Vite dev server (:5173) and any
+    # remote baseUrl override can POST to the API. The browser sends
+    # an OPTIONS preflight for `Content-Type: application/json`; without
+    # this middleware every preflight returns 405. Tighten before any
+    # non-local deployment (the platform's deployment config will own
+    # the allow-list there).
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
     )
     if sessions_dir is not None:
         app.state.sessions_dir = sessions_dir
