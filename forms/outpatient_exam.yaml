@@ -1,0 +1,60 @@
+type: form.outpatient_exam
+title: "Outpatient Examination"
+description: "Single-visit outpatient exam form."
+
+fields:
+  - name: chief_complaint
+    type: string
+    required: true
+    description: "Patient's primary complaint in their own words."
+  - name: medical_history
+    type: string
+    required: false
+    description: "Relevant past medical history."
+  - name: symptoms
+    type: string_list
+    required: false
+    description: "List of symptoms mentioned in the conversation."
+  - name: clinical_findings
+    type: string
+    required: false
+    description: "Objective findings from the exam."
+  - name: diagnosis
+    type: string
+    required: false
+    description: "Working diagnosis."
+  - name: lab_orders
+    type: string_list
+    required: false
+    description: "Lab tests ordered."
+  - name: prescriptions
+    type: string_list
+    required: false
+    description: "Prescriptions issued."
+
+output_schema:
+  type: object
+  additionalProperties: false
+  required: [chief_complaint]
+  properties:
+    chief_complaint:    { type: string }
+    medical_history:    { type: string }
+    symptoms:           { type: array, items: { type: string } }
+    clinical_findings:  { type: string }
+    diagnosis:          { type: string }
+    lab_orders:         { type: array, items: { type: string } }
+    prescriptions:      { type: array, items: { type: string } }
+
+prompt: |
+  You are a clinical form-filler. Given the transcript below, update
+  the outpatient examination form. Only include fields the transcript
+  supports. Be conservative: empty string for unknown scalar fields,
+  empty list for unknown list fields.
+
+  Current form state:
+  {{fields}}
+
+  Transcript:
+  {{transcript}}
+
+  Respond with a JSON object matching the schema.
