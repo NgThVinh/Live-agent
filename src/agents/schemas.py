@@ -1,4 +1,10 @@
-"""Schemas exchanged with the LLM.
+"""Pydantic schemas for agent inputs/outputs.
+
+NOTE: `OutpatientExamExtraction` is the legacy compile-time schema for
+the hard-coded `form.outpatient_exam`. New code uses a JSON Schema
+declared in `forms/outpatient_exam.yaml` and the agent's output_type
+is `dict`. The class is kept here so existing test fixtures keep
+working; new code should not import it.
 
 These are kept separate from `src/schemas/insights.py` because the LLM
 returns a slightly different shape (it doesn't have timestamps, it doesn't

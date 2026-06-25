@@ -19,6 +19,9 @@ wired by the lifespan.
 from __future__ import annotations
 
 import base64
+import json
+from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable, Protocol
 
 from pycrdt import Doc, Map
@@ -207,6 +210,65 @@ class YBridge:
         self._events_since_snapshot += 1
         if self._events_since_snapshot >= self._snapshot_every:
             self.snapshot_now()
+
+
+# --- cold start ---
+
+
+def cold_start_from_jsonl(
+    session_id: str, *, store: "_StoreProto", jsonl_dir: Path, snapshot_every: int = 25
+) -> "YBridge":
+    """Rebuild a session's Y.Doc state from the JSONL audit log.
+
+    Strategy:
+      1. Walk every `<jsonl_dir>/<YYYY-MM-DD>/<sid>.jsonl`.
+      2. Find the newest `form_y_snapshot`. If found, restore the Y.Doc
+         from it and apply any post-snapshot deltas (events whose ts
+         is after the snapshot's ts).
+      3. If no snapshot, fall back to replaying every `form_update`
+         event in chronological order — this is the path for sessions
+         that started before the snapshot feature landed.
+    """
+    bridge = YBridge(session_id=session_id, store=store, snapshot_every=snapshot_every)
+    snapshot_line: tuple[datetime, str] | None = None
+    later: list[tuple[datetime, str]] = []
+    older: list[tuple[datetime, dict]] = []  # for the no-snapshot fallback
+
+    if jsonl_dir.is_dir():
+        for day_dir in sorted(jsonl_dir.iterdir()):
+            f = day_dir / f"{session_id}.jsonl"
+            if not f.exists():
+                continue
+            for line in f.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                rec = json.loads(line)
+                ts = datetime.fromisoformat(rec["ts"].replace("Z", "+00:00"))
+                if rec["kind"] == "form_y_snapshot":
+                    if snapshot_line is None or ts > snapshot_line[0]:
+                        snapshot_line = (ts, rec["y_snapshot_b64"])
+                elif snapshot_line is None and rec["kind"] == "form_update":
+                    older.append((ts, rec["form_update"]))
+                elif rec["kind"] in ("form_update", "form_user_edit") and snapshot_line is not None:
+                    payload = rec.get("form_update") or rec.get("form_user_edit", {}).get("form_user_edit", {})
+                    delta_b64 = rec.get("y_update_b64")
+                    if delta_b64:
+                        later.append((ts, delta_b64))
+
+    if snapshot_line is not None:
+        bridge.restore_from_snapshot(snapshot_line[1])
+        for _ts, delta_b64 in sorted(later):
+            bridge._doc.apply_update(base64.b64decode(delta_b64))
+    else:
+        # No-snapshot fallback: replay each form_update's fields.
+        for _ts, fu in sorted(older):
+            fields = fu.get("fields", {})
+            if fields:
+                with bridge._doc.transaction():
+                    for k, v in fields.items():
+                        bridge._form[k] = v
+
+    return bridge
 
 
 # --- per-app registry helpers ---
