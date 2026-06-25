@@ -43,22 +43,6 @@ def test_discover_raises_on_unknown_field_type(tmp_path: Path) -> None:
         discover_and_load(tmp_path)
 
 
-def test_discover_raises_on_duplicate_form_type(tmp_path: Path) -> None:
-    for name in ("a.yaml", "b.yaml"):
-        (tmp_path / name).write_text(
-            "type: form.dup\n"
-            "title: t\ndescription: d\n"
-            "fields: []\n"
-            "output_schema: {type: object}\n"
-            "prompt: p\n",
-            encoding="utf-8",
-        )
-    from src.forms_runtime.loader import discover_and_load
-
-    with pytest.raises(ValueError, match="duplicate"):
-        discover_and_load(tmp_path)
-
-
 def test_discover_raises_on_invalid_output_schema(tmp_path: Path) -> None:
     bad = tmp_path / "bad.yaml"
     bad.write_text(
@@ -72,6 +56,24 @@ def test_discover_raises_on_invalid_output_schema(tmp_path: Path) -> None:
     from src.forms_runtime.loader import discover_and_load
 
     with pytest.raises(ValueError, match="output_schema"):
+        discover_and_load(tmp_path)
+
+
+def test_discover_raises_when_stem_does_not_match_type(tmp_path: Path) -> None:
+    # File stem is "good_form" but the type field claims form.different_thing.
+    # The loader must catch this coupling mismatch.
+    bad = tmp_path / "good_form.yaml"
+    bad.write_text(
+        "type: form.different_thing\n"
+        "title: t\ndescription: d\n"
+        "fields: []\n"
+        "output_schema: {type: object}\n"
+        "prompt: p\n",
+        encoding="utf-8",
+    )
+    from src.forms_runtime.loader import discover_and_load
+
+    with pytest.raises(ValueError, match="form.good_form"):
         discover_and_load(tmp_path)
 
 

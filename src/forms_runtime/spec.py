@@ -8,6 +8,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 FormFieldType = Literal["string", "integer", "number", "boolean", "string_list"]
 
+#: JSON Schema describing the shape a form's filled output must conform to.
+#: Stored verbatim in the YAML's `output_schema` field and validated by the
+#: jsonschema library; declared here so consumers can type-hint against it
+#: instead of repeating `dict[str, Any]` everywhere.
+FormOutputSchema = dict[str, Any]
+
 
 class FormFieldSpec(BaseModel):
     """One field in a form's schema."""

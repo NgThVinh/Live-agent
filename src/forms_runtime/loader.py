@@ -28,6 +28,19 @@ def discover_and_load(forms_dir: Path) -> dict[str, FormYamlSpec]:
             raise ValueError(f"{path}: top-level YAML must be a mapping")
         spec = FormYamlSpec.model_validate(raw)
 
+        # Enforce the stem/type coupling: the file's stem must equal the
+        # payload of `type` after the `form.` prefix. This catches the
+        # common drift where a contributor renames the file but forgets
+        # to update `type` (or vice versa), which silently breaks
+        # downstream consumers that key by `type`.
+        expected_type = f"form.{path.stem}"
+        if spec.type != expected_type:
+            raise ValueError(
+                f"{path}: stem/type mismatch — filename stem {path.stem!r} "
+                f"requires type {expected_type!r}, but spec.type is {spec.type!r}. "
+                f"Rename the file or update the `type` field to match."
+            )
+
         # Validate the embedded JSON Schema itself.
         try:
             Draft202012Validator.check_schema(spec.output_schema)
