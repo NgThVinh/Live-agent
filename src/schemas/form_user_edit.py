@@ -19,11 +19,3 @@ class FormUserEdit(BaseModel):
     author: Literal["user"] = "user"
     fields: dict[str, Any] = Field(default_factory=dict)
     produced_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
-
-
-class FormUserEditEvent(BaseModel):
-    """Wrapper for embedding a `FormUserEdit` in a `PersistentEvent`."""
-
-    session_id: str
-    form_user_edit: FormUserEdit
-    y_update_b64: str | None = None

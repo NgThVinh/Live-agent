@@ -11,7 +11,7 @@ import pytest
 @pytest.mark.asyncio
 async def test_enqueue_user_edit_round_trip(tmp_path: Path) -> None:
     from src.persistence import JSONLStore
-    from src.schemas.form_user_edit import FormUserEdit, FormUserEditEvent
+    from src.schemas.form_user_edit import FormUserEdit
 
     store = JSONLStore(dir=tmp_path, queue_capacity=10, batch_size=1, batch_interval_ms=10)
     await store.start()
@@ -32,7 +32,7 @@ async def test_enqueue_user_edit_round_trip(tmp_path: Path) -> None:
     rec = json.loads(line)
     assert rec["kind"] == "form_user_edit"
     assert rec["session_id"] == "s1"
-    assert rec["form_user_edit"]["form_user_edit"]["fields"]["chief_complaint"] == "headache for 3 days"
+    assert rec["form_user_edit"]["fields"]["chief_complaint"] == "headache for 3 days"
     assert rec["y_update_b64"] == "YWJj"
 
 

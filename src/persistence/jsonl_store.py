@@ -99,15 +99,12 @@ class JSONLStore(PersistentStore):
         fields: dict[str, Any],
         y_update_b64: str | None = None,
     ) -> None:
-        from src.schemas.form_user_edit import FormUserEdit, FormUserEditEvent
+        from src.schemas.form_user_edit import FormUserEdit
 
         self._enqueue(PersistentEvent(
             kind="form_user_edit",
             session_id=session_id,
-            form_user_edit=FormUserEditEvent(
-                session_id=session_id,
-                form_user_edit=FormUserEdit(fields=dict(fields)),
-            ),
+            form_user_edit=FormUserEdit(fields=dict(fields)),
             y_update_b64=y_update_b64,
         ))
 

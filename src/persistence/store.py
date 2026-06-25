@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 
 from src.memory.models import MidTermSummary
 from src.schemas.form_update import FormUpdate
-from src.schemas.form_user_edit import FormUserEditEvent
+from src.schemas.form_user_edit import FormUserEdit
 from src.schemas.transcript import TranscriptSegment
 
 EventKind = Literal[
@@ -48,7 +48,7 @@ class PersistentEvent(BaseModel):
     segment: TranscriptSegment | None = None
     summary: MidTermSummary | None = None
     form_update: FormUpdate | None = None
-    form_user_edit: FormUserEditEvent | None = None
+    form_user_edit: FormUserEdit | None = None
 
     # Y.Doc attachments — present on form_update and form_user_edit
     # (deltas), and on form_y_snapshot (full state snapshot).
