@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 
 from src.api.v1.agent_sse import router as agent_sse_router
 from src.api.v1.egress import router as egress_router
+from src.api.v1.forms import router as forms_router
 from src.api.v1.history import router as history_router
 from src.api.v1.livekit_token import router as livekit_token_router
 from src.api.v1.routes import router as v1_router
@@ -194,6 +195,7 @@ def _register_routes(app: FastAPI) -> None:
     # takes precedence over the legacy `GET /sessions` in `v1_router`
     # (which exposes in-memory store keys and is not session-aware).
     app.include_router(sessions_router, prefix="/api/v1")
+    app.include_router(forms_router, prefix="/api/v1")
     app.include_router(v1_router, prefix="/api/v1")
     app.include_router(egress_router, prefix="/api/v1")
     app.include_router(status_router, prefix="/api/v1")
