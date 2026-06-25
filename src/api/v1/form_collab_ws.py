@@ -50,7 +50,7 @@ async def form_collab_ws(websocket: WebSocket, session_id: str) -> None:
             # The pycrdt update binary is just a varint-prefixed payload;
             # we apply it to the Y.Doc which emits the observer that
             # fans out to the JSONL audit log.
-            bridge._doc.apply_update(data[1:] if data[0] in (0, 1) else data[1:])
+            bridge._doc.apply_update(data[1:])
             # Echo to other peers (in a real impl: a per-session broadcast queue).
     except WebSocketDisconnect:
         return

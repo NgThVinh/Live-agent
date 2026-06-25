@@ -154,58 +154,6 @@ class YBridge:
         self._snapshot_b64 = snapshot_b64
         self._events_since_snapshot = 0
 
-    async def load_initial_state_from_jsonl(self, store: object) -> None:
-        """Cold-start loader: walk the JSONL audit log, take the most
-        recent `form_y_snapshot` for this session, then replay any
-        subsequent `form_update` / `form_user_edit` deltas on top.
-
-        Idempotent: calling twice is a no-op if the doc already has the
-        most recent state. Used by the y-websocket endpoint in Task 7
-        so a fresh client reconnect sees prior agent writes.
-        """
-        # The store protocol exposes an async iterator over events.
-        read = getattr(store, "read_session", None)
-        if read is None:
-            return
-        # First pass: find the latest snapshot AND collect every event
-        # (we need all events so we can apply post-snapshot deltas in
-        # the correct order). Events are read newest-first by the store.
-        latest_snapshot: str | None = None
-        events_newest_first: list[object] = []
-        async for ev in read(self.session_id):
-            events_newest_first.append(ev)
-            snap = getattr(ev, "y_snapshot_b64", None)
-            kind = getattr(ev, "kind", None)
-            if kind == "form_y_snapshot" and snap:
-                # Newest-first; first hit wins.
-                latest_snapshot = latest_snapshot or snap
-
-        # Apply snapshot first (replaces in-memory state).
-        if latest_snapshot:
-            self.restore_from_snapshot(latest_snapshot)
-
-        # Replay older → newer so deltas land in causal order.
-        for ev in reversed(events_newest_first):
-            kind = getattr(ev, "kind", None)
-            if kind not in ("form_update", "form_user_edit"):
-                continue
-            update_b64 = getattr(ev, "y_update_b64", None)
-            if not update_b64:
-                continue
-            # If we found a snapshot, every event older than it has
-            # already been baked into the snapshot — skip them.
-            # `events_since_last_snapshot` on the snapshot event tells
-            # us how many events back to skip. For simplicity we replay
-            # every delta; `apply_update` is a no-op for already-applied
-            # bytes, so the cost is small.
-            try:
-                self._doc.apply_update(base64.b64decode(update_b64))
-            except Exception:  # noqa: BLE001
-                # A malformed delta (corrupted JSONL line) shouldn't
-                # break the cold-start path; the live observer will
-                # keep going on the in-process doc.
-                continue
-
     def _maybe_snapshot(self) -> None:
         self._events_since_snapshot += 1
         if self._events_since_snapshot >= self._snapshot_every:

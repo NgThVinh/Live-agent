@@ -114,7 +114,6 @@ def validate_against_output_schema(spec: "FormYamlSpec", data: dict) -> None:
     `ValidationError` so callers can catch a single, standard exception).
     """
     from jsonschema import Draft202012Validator
-    from jsonschema.exceptions import ValidationError as _JSONSchemaError
 
     validator = Draft202012Validator(spec.output_schema)
     errors = sorted(validator.iter_errors(data), key=lambda e: list(e.path))
