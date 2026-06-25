@@ -2,7 +2,7 @@
 
 from src.agents.copilot import build_copilot_agent
 from src.agents.extractor import build_extractor_agent
-from src.agents.form_registry import FORM_REGISTRY, FormSpec, resolve_form_spec
+from src.agents.form_registry import FORM_REGISTRY, FormSpec, resolve_legacy_form_spec
 from src.agents.schemas import (
     CopilotAgentOutput,
     OutpatientExamExtraction,  # new canonical name
@@ -14,7 +14,7 @@ from src.agents.summarizer import build_summarizer_agent
 __all__ = [
     "FORM_REGISTRY",
     "FormSpec",
-    "resolve_form_spec",
+    "resolve_legacy_form_spec",
     "CopilotAgentOutput",
     "OutpatientExamExtraction",
     "ExtractionAgentOutput",

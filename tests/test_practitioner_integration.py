@@ -63,9 +63,9 @@ async def test_mint_then_sse_then_publish(stack) -> None:
         #    `form_update.*` subscription is registered before we publish.
         #    Without this, the publish would land on an empty topic and the
         #    bus would never see the form fields.
-        from src.agents.form_registry import resolve_form_spec
+        from src.agents.form_registry import resolve_legacy_form_spec
 
-        form_spec = resolve_form_spec("form.outpatient_exam")
+        form_spec = resolve_legacy_form_spec("form.outpatient_exam")
         bus = await app.state.worker_manager.ensure_bus(sid, broker, store, form_spec)
         # Wait until the bus's form-update subscription is registered so a
         # publish lands on a live subscriber rather than an empty topic.

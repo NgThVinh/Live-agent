@@ -28,7 +28,7 @@ from src.agents.agui_events import (
     agui_event_to_sse,
 )
 from src.agents.app_state import AppStateSnapshot
-from src.agents.form_registry import resolve_form_spec
+from src.agents.form_registry import resolve_legacy_form_spec
 from src.logger import logger
 from src.persistence.session_config import load_session_config
 
@@ -51,9 +51,9 @@ async def agent_sse(session_id: str, request: Request) -> StreamingResponse:
     cfg = load_session_config(sessions_dir, session_id)
     if cfg is None:
         # Treat as default; the bus will use outpatient_exam.
-        form_spec = resolve_form_spec("form.outpatient_exam")
+        form_spec = resolve_legacy_form_spec("form.outpatient_exam")
     else:
-        form_spec = resolve_form_spec(cfg.form_type)
+        form_spec = resolve_legacy_form_spec(cfg.form_type)
 
     broker = worker_manager.broker
     persistent_store = worker_manager.persistent_store

@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from src.agents.form_registry import resolve_form_spec
+from src.agents.form_registry import resolve_legacy_form_spec
 from src.agents.schemas import OutpatientExamExtraction
 from src.config.scribe import GatekeeperSettings
 from src.pubsub import MemoryBroker
@@ -50,7 +50,7 @@ async def env() -> Any:
         memory=None,
         settings=settings,
         persistent_store=None,
-        form_spec=resolve_form_spec("form.outpatient_exam"),
+        form_spec=resolve_legacy_form_spec("form.outpatient_exam"),
         build_extractor_agent=lambda: _FakeAgent(),
     )
     yield broker, worker

@@ -65,7 +65,7 @@ FORM_REGISTRY: dict[str, FormSpec] = {
 }
 
 
-def resolve_form_spec(form_type: str) -> FormSpec:
+def resolve_legacy_form_spec(form_type: str) -> FormSpec:
     """Look up a form spec by type. Raises `ValueError` if unknown."""
     if form_type not in FORM_REGISTRY:
         raise ValueError(

@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src.app import create_app
-from src.agents.form_registry import resolve_form_spec
+from src.agents.form_registry import resolve_legacy_form_spec
 from src.persistence.session_config import SessionConfig, save_session_config
 from src.persistence.jsonl_store import JSONLStore
 from src.pubsub import MemoryBroker
@@ -44,7 +44,7 @@ async def env(tmp_path: Path, monkeypatch):
     client = TestClient(app)
     with client:
         # Wire a bus into the worker manager so the SSE handler can find it.
-        form_spec = resolve_form_spec("form.outpatient_exam")
+        form_spec = resolve_legacy_form_spec("form.outpatient_exam")
         bus = await app.state.worker_manager.ensure_bus("s-1", broker, store, form_spec)
         yield client, broker, store, "s-1"
     await store.stop()

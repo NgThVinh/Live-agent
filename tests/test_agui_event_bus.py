@@ -14,7 +14,7 @@ from src.agents.agui_events import (
     RunStartedEvent,
     StateSnapshotEvent,
 )
-from src.agents.form_registry import resolve_form_spec
+from src.agents.form_registry import resolve_legacy_form_spec
 from src.persistence.jsonl_store import JSONLStore
 from src.pubsub import MemoryBroker
 from src.schemas.form_update import FormUpdate
@@ -41,7 +41,7 @@ def store(tmp_path: Path):
 
 @pytest.fixture
 def form_spec():
-    return resolve_form_spec("form.outpatient_exam")
+    return resolve_legacy_form_spec("form.outpatient_exam")
 
 
 @pytest.fixture

@@ -4,6 +4,7 @@ mounts the v1 routes. Lifespan starts/stops the worker fleet.
 
 from __future__ import annotations
 
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -114,9 +115,15 @@ async def lifespan(app: FastAPI):
 
     # Default to the project-shipped `forms/` directory (next to the
     # clinical-scribe package). Production deployments can override
-    # via `FORMS_DIR` env or `create_app(forms_dir=...)`.
+    # via `FORMS_DIR` env or `create_app(forms_dir=...)`. Order of
+    # precedence (highest first): `create_app(forms_dir=...)` kwarg →
+    # `FORMS_DIR` env → bundled default.
     _project_root = Path(__file__).resolve().parent.parent
-    forms_dir = getattr(app.state, "forms_dir", None) or _project_root / "forms"
+    if getattr(app.state, "forms_dir", None) is not None:
+        forms_dir = Path(app.state.forms_dir)
+    else:
+        env_forms_dir = os.getenv("FORMS_DIR")
+        forms_dir = Path(env_forms_dir) if env_forms_dir else _project_root / "forms"
     catalog = discover_and_load(forms_dir)
     set_catalog(catalog)
     app.state.forms_catalog = catalog
